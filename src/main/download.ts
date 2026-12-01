@@ -4,9 +4,22 @@ import { lstat, open, readFile, unlink, writeFile } from 'node:fs/promises';
 import type { DownloadProgress } from '../shared/desktop';
 import { starterModel } from '../shared/desktop';
 
-export const starterId = '26ebecb0-f066-44dd-b183-5f70445f156a';
-const starterUrl = 'https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_K_M.gguf?download=true';
-const expectedDigest = '2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d';
+export interface ModelDownload {
+  id: string;
+  name: string;
+  url: string;
+  bytes: number;
+  digest: string;
+  origin: string;
+}
+
+export const starterDownload: ModelDownload = {
+  ...starterModel,
+  id: '26ebecb0-f066-44dd-b183-5f70445f156a',
+  url: 'https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_K_M.gguf?download=true',
+  digest: '2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d',
+  origin: 'https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF',
+};
 
 export async function fileSize(path: string): Promise<number> {
   const result = await lstat(path).catch((error: NodeJS.ErrnoException) => {
@@ -34,11 +47,11 @@ async function follow(url: string, headers: Headers, signal: AbortSignal): Promi
   throw new Error('The model host redirected too many times.');
 }
 
-async function verified(path: string, signal: AbortSignal): Promise<boolean> {
-  if (await fileSize(path) !== starterModel.bytes) return false;
+async function verified(path: string, manifest: ModelDownload, signal: AbortSignal): Promise<boolean> {
+  if (await fileSize(path) !== manifest.bytes) return false;
   const hash = createHash('sha256');
   for await (const bytes of createReadStream(path, { signal })) hash.update(bytes);
-  return hash.digest('hex') === expectedDigest;
+  return hash.digest('hex') === manifest.digest;
 }
 
 async function removePartial(path: string): Promise<void> {
@@ -46,15 +59,15 @@ async function removePartial(path: string): Promise<void> {
   await unlink(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
 }
 
-export async function downloadStarter(path: string, space: number, signal: AbortSignal, onProgress: (progress: DownloadProgress) => void): Promise<void> {
-  if (await verified(path, signal)) return;
+export async function downloadModel(manifest: ModelDownload, path: string, space: number, signal: AbortSignal, onProgress: (progress: DownloadProgress) => void): Promise<void> {
   const sidecar = `${path}.etag`;
+  if (await verified(path, manifest, signal)) { await removePartial(sidecar); return; }
   const size = await fileSize(path);
   const tag = await fileSize(sidecar);
-  const etag = tag > 0 && tag <= 512 && size > 0 && size < starterModel.bytes ? (await readFile(sidecar, 'utf8')).trim() : '';
+  const etag = tag > 0 && tag <= 512 && size > 0 && size < manifest.bytes ? (await readFile(sidecar, 'utf8')).trim() : '';
   let offset = /^"[\x21\x23-\x7e]+"$/.test(etag) ? size : 0;
-  const totalBytes = starterModel.bytes;
-  if (space + size < totalBytes) throw new Error('There is not enough space for the starter model plus the temporary storage reserve.');
+  const totalBytes = manifest.bytes;
+  if (space + size < totalBytes) throw new Error('There is not enough space for the model plus the temporary storage reserve.');
   const headers = new Headers({ 'Accept-Encoding': 'identity' });
   if (offset) {
     headers.set('Range', `bytes=${offset}-`);
@@ -69,7 +82,7 @@ export async function downloadStarter(path: string, space: number, signal: Abort
   };
   watchActivity();
   try {
-    const response = await follow(starterUrl, headers, downloadSignal);
+    const response = await follow(manifest.url, headers, downloadSignal);
     if (!response.body) throw new Error('The model host returned an empty download.');
     const receivedTag = response.headers.get('etag');
     if (response.status === 206 && offset) {
@@ -123,7 +136,7 @@ export async function downloadStarter(path: string, space: number, signal: Abort
     }
     clearTimeout(timer);
     if (await fileSize(path) !== totalBytes) throw new Error('The connection ended before the full model arrived. You can retry.');
-    if (!(await verified(path, downloadSignal))) {
+    if (!(await verified(path, manifest, downloadSignal))) {
       await removePartial(sidecar);
       await removePartial(path);
       throw new Error('The downloaded model did not match the published SHA-256 checksum. Retry for a fresh copy.');

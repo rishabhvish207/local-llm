@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -75,9 +75,47 @@ test('installed workspace tests inference, streams through the renderer, and pre
     copy = setup.models.find((entry) => entry.id === setup.verifiedModel);
     assert.equal(copy.source, 'copy');
     assert.equal(copy.ggufVersion, 3);
+    assert.equal(copy.metadata.architecture, 'llama');
+    assert.equal(copy.metadata.quantization, 'Q4_K_M');
+    assert.ok(copy.metadata.contextLength > 0);
     assert.equal(copy.bytes, (await stat(modelPath)).size);
     assert.equal((await stat(copy.path)).size, copy.bytes);
     assert.equal(setup.runtime.phase, 'ready');
+    await page.getByRole('button', { name: 'Profiles', exact: true }).click();
+    await page.getByRole('button', { name: 'Coder', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Friendly guide');
+    await page.getByRole('textbox', { name: 'System instructions' }).fill('Use a friendly tone and keep greetings short.');
+    await page.getByRole('spinbutton', { name: 'Temperature' }).fill('0.25');
+    await page.getByRole('combobox', { name: 'Default model' }).selectOption(copy.id);
+    await page.getByRole('button', { name: 'Save profile' }).click();
+    await page.getByRole('button', { name: 'Duplicate Friendly guide' }).click();
+    await page.getByRole('heading', { name: 'Friendly guide (copy)', exact: true }).waitFor();
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Alternate guide');
+    await page.getByRole('button', { name: 'Save profile' }).click();
+    await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
+    await page.getByRole('button', { name: 'Delete Alternate guide' }).click();
+    await page.getByRole('heading', { name: 'Alternate guide', exact: true }).waitFor({ state: 'detached' });
+    const profileBeforeExport = (await page.evaluate(() => window.localLLM.profiles()))[0];
+    const profileExport = join(diskParent, 'profile.json');
+    await app.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath }); }, profileExport);
+    await page.getByRole('button', { name: 'Export Friendly guide' }).click();
+    await page.getByRole('button', { name: 'Import profile' }).isEnabled();
+    await selectInNativeDialog(app, profileExport);
+    await page.getByRole('button', { name: 'Import profile' }).click();
+    await page.waitForFunction(async () => (await window.localLLM.profiles()).length === 2);
+    const imported = (await page.evaluate(() => window.localLLM.profiles())).find(({ id }) => id !== profileBeforeExport.id);
+    assert.deepEqual({ ...imported, id: profileBeforeExport.id }, profileBeforeExport);
+    await page.getByRole('button', { name: 'Chat', exact: true }).click();
+    await page.getByRole('combobox', { name: 'AI profile' }).selectOption(profileBeforeExport.id);
+    await app.evaluate(() => {
+      const passthrough = globalThis.fetch;
+      globalThis.fetch = (resource, config) => {
+        if (typeof resource === 'string' && resource.endsWith('/v1/chat/completions')) {
+          globalThis.testInferencePayload = JSON.parse(config.body);
+        }
+        return passthrough(resource, config);
+      };
+    });
     await page.evaluate(() => {
       window.testChunks = [];
       window.localLLM.onDelta((chunk) => window.testChunks.push(chunk));
@@ -87,6 +125,10 @@ test('installed workspace tests inference, streams through the renderer, and pre
     await page.getByRole('button', { name: 'Send' }).waitFor();
     assert.ok((await page.evaluate(() => window.testChunks.join(''))).trim());
     assert.match(await page.getByRole('region', { name: 'Conversation' }).textContent(), /Local model/);
+    assert.equal((await page.evaluate(() => window.localLLM.chats(''))).length, 1);
+    const actualPayload = await app.evaluate(() => globalThis.testInferencePayload);
+    assert.deepEqual(actualPayload.messages[0], { role: 'system', content: profileBeforeExport.instructions });
+    assert.equal(actualPayload.temperature, 0.25);
     await page.evaluate(() => {
       const unsubscribe = window.localLLM.onDelta(() => { unsubscribe(); void window.localLLM.cancel(); });
     });
@@ -102,10 +144,27 @@ test('installed workspace tests inference, streams through the renderer, and pre
     const reopened = await page.evaluate(() => window.localLLM.setup());
     assert.equal(reopened.verifiedModel, copy.id);
     assert.equal(reopened.runtime.phase, 'idle');
+    await page.getByRole('button', { name: 'Write a short greeting.', exact: true }).click();
+    await page.getByRole('region', { name: 'Conversation' }).getByText('Write a short greeting.', { exact: true }).waitFor();
+    const saved = await page.evaluate(() => window.localLLM.chats(''));
+    assert.equal((await page.evaluate((id) => window.localLLM.chat(id), saved[0].id)).messages.length, 2);
+    assert.equal(await page.getByRole('combobox', { name: 'AI profile' }).inputValue(), saved[0].profileId);
     await page.getByRole('textbox', { name: 'Message' }).fill('Say hello in one sentence.');
     await page.getByRole('button', { name: 'Send' }).click();
     await page.getByRole('button', { name: 'Send' }).waitFor();
     assert.match(await page.getByRole('region', { name: 'Conversation' }).textContent(), /Local model/);
+    assert.equal((await page.evaluate((id) => window.localLLM.chat(id), saved[0].id)).messages.length, 4);
+    await page.getByRole('button', { name: 'Rename' }).click();
+    await page.getByRole('textbox', { name: 'Chat title' }).fill('Greeting practice');
+    await page.getByRole('button', { name: 'Save title' }).click();
+    await page.getByRole('button', { name: 'Pin', exact: true }).click();
+    await page.getByRole('button', { name: 'Unpin', exact: true }).waitFor();
+    assert.equal((await page.evaluate(() => window.localLLM.chats('Say hello')))[0].title, 'Greeting practice');
+    await page.getByRole('button', { name: 'Temporary chat' }).click();
+    await page.getByRole('textbox', { name: 'Message' }).fill('Write a temporary greeting.');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await page.getByRole('button', { name: 'Send' }).waitFor();
+    assert.equal((await page.evaluate(() => window.localLLM.chats('temporary greeting'))).length, 0);
     await page.getByRole('button', { name: 'Models' }).click();
     await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
     await page.getByRole('button', { name: `Remove ${copy.name}` }).click();
@@ -163,5 +222,99 @@ test('starter download writes actual bytes, cancels, retries and verifies the GG
     console.log(`Starter GGUF: observed ${progress.length} progress events, HTTP resume=${progress.some((entry) => entry.resumed)}`);
     await page.getByRole('button', { name: 'Run inference test' }).click();
     await page.getByRole('heading', { name: 'Local chat' }).waitFor();
+  } finally { await app.close(); }
+});
+
+test('Hugging Face catalog shows real files and downloads the selected variant', {
+  skip: process.env.LOCALLLM_TEST_CATALOG !== '1', timeout: 120_000,
+}, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'localllm-catalog-profile-'));
+  const diskParent = await mkdtemp(join(tmpdir(), 'localllm-catalog-models-'));
+  const executablePath = resolve(process.env.LOCALLLM_EXE ?? 'release/win-unpacked/LocalLLM.exe');
+  const app = await _electron.launch({ executablePath, args: [`--user-data-dir=${profile}`], timeout: 10_000 });
+  try {
+    const page = await app.firstWindow();
+    page.setDefaultTimeout(90_000);
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    }, diskParent);
+    await page.getByRole('button', { name: 'Choose folder' }).click();
+    await page.getByRole('button', { name: 'Confirm folder' }).click();
+    await page.getByRole('button', { name: 'Finish without model' }).click();
+    await page.getByRole('button', { name: 'Open model library' }).click();
+    await page.getByRole('textbox', { name: 'Search Hugging Face' }).fill('bartowski/SmolLM2-135M-Instruct-GGUF');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    const repo = page.getByRole('article').filter({ hasText: 'bartowski/SmolLM2-135M-Instruct-GGUF' });
+    await repo.getByRole('button', { name: 'View GGUF files' }).click();
+    const variant = repo.locator('.model-row').filter({ hasText: 'SmolLM2-135M-Instruct-Q2_K.gguf' });
+    await variant.getByRole('button', { name: 'Download', exact: true }).click();
+    await page.getByText('SmolLM2-135M-Instruct-Q2_K installed and SHA-256 verified.').waitFor();
+    const models = (await page.evaluate(() => window.localLLM.setup())).models;
+    assert.equal(models.length, 1);
+    assert.equal(models[0].origin, 'https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF');
+    assert.equal((await stat(models[0].path)).size, models[0].bytes);
+    console.log(`Catalog variant downloaded and registered (${models[0].bytes} bytes)`);
+  } finally { await app.close(); }
+});
+
+test('model relocation resumes after an unavailable source and an app restart', {
+  skip: !modelPath, timeout: 60_000,
+}, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'localllm-move-profile-'));
+  const diskParent = await mkdtemp(join(tmpdir(), 'localllm-move-source-'));
+  const destination = await mkdtemp(join(resolve('.cache'), 'localllm-move-destination-'));
+  const executablePath = resolve(process.env.LOCALLLM_EXE ?? 'release/win-unpacked/LocalLLM.exe');
+  const launch = () => _electron.launch({ executablePath, args: [`--user-data-dir=${profile}`], timeout: 10_000 });
+  let app = await launch();
+  let model;
+  const choose = async (file) => app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+  }, file);
+  try {
+    const page = await app.firstWindow();
+    await choose(diskParent);
+    await page.getByRole('button', { name: 'Choose folder' }).click();
+    await page.getByRole('button', { name: 'Confirm folder' }).click();
+    await page.getByRole('button', { name: 'Folder confirmed' }).waitFor();
+    await choose(resolve(modelPath));
+    await page.getByRole('button', { name: 'Copy GGUF into library' }).click();
+    await page.getByRole('button', { name: 'Finish without model' }).click();
+    await page.getByRole('button', { name: 'Models', exact: true }).click();
+    const initial = await page.evaluate(() => window.localLLM.setup());
+    model = initial.models[0];
+    await choose(destination);
+    await rename(model.path, `${model.path}.held`);
+    try {
+      await page.getByRole('button', { name: 'Move library', exact: true }).click();
+      await page.getByRole('button', { name: 'Resume library move' }).waitFor();
+      const interrupted = await page.evaluate(() => window.localLLM.setup());
+      assert.equal(interrupted.library.path, initial.library.path);
+      assert.equal(interrupted.models[0].available, false);
+      assert.equal(interrupted.relocation.destination, join(destination, 'LocalLLM Models'));
+    } finally {
+      await rename(`${model.path}.held`, model.path);
+    }
+  } finally { await app.close(); }
+
+  app = await launch();
+  try {
+    const page = await app.firstWindow();
+    await page.getByRole('button', { name: 'Models', exact: true }).click();
+    await page.getByRole('button', { name: 'Resume library move' }).click();
+    await page.getByText('Model library moved and verified.').waitFor();
+    const setup = await page.evaluate(() => window.localLLM.setup());
+    assert.equal(setup.library.path, join(destination, 'LocalLLM Models'));
+    assert.equal(setup.relocation, undefined);
+    assert.equal(setup.models[0].id, model.id);
+    assert.equal((await stat(setup.models[0].path)).size, model.bytes);
+    await assert.rejects(stat(model.path), { code: 'ENOENT' });
+    await page.getByRole('button', { name: 'Chat', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Message' }).fill('Say hello.');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await page.getByRole('button', { name: 'Send' }).waitFor();
+    assert.match(await page.getByRole('region', { name: 'Conversation' }).textContent(), /Local model/);
+    console.log(`Resumed real GGUF relocation from ${model.path.slice(0, 3)} to ${setup.models[0].path.slice(0, 3)}`);
   } finally { await app.close(); }
 });

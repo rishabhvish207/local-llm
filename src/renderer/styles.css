@@ -62,11 +62,29 @@ h2, .panel > label { font-size: 16px; font-weight: 650; }
 .starter { margin-top: 14px; }
 .download { margin-bottom: 14px; }
 .download progress { width: 100%; accent-color: var(--accent); }
+.catalog-search { display: flex; gap: 8px; margin: 12px 0; }
+.catalog-search input { min-width: 0; flex: 1; border: 1px solid var(--border); background: var(--background); border-radius: 8px; padding: 8px 12px; }
+.catalog-entry { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 14px; }
+.catalog-entry h3 { font-weight: 650; overflow-wrap: anywhere; }
+.catalog-files { margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--border); }
 .model-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding-top: 15px; margin-top: 15px; border-top: 1px solid var(--border); }
 .model-row h3, .bubble h3 { font-weight: 650; }
 .model-select { display: block; }
 .model-select select { max-width: 100%; }
+.conversation-options { display: flex; flex-wrap: wrap; gap: 18px; }
+.profile-form { margin-top: 15px; display: grid; gap: 12px; }
+.profile-form input, .profile-form textarea { display: block; width: 100%; background: var(--background); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin-top: 5px; }
 .chat { min-height: 150px; }
+.chat-view { width: min(100% - 56px, 1060px); }
+.chat-layout { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); gap: 20px; align-items: start; }
+.history { padding: 16px; }
+.history ul { display: grid; gap: 4px; max-height: 480px; overflow-y: auto; }
+.history-item { width: 100%; text-align: left; padding: 7px; border-radius: 7px; overflow-wrap: anywhere; }
+.history-item:hover, .history-item[aria-current] { background: var(--accent-bg); }
+.history-search, .chat-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.history-search { margin: 12px 0; }
+.history-search input { min-width: 0; flex: 1; border: 1px solid var(--border); background: var(--background); border-radius: 8px; padding: 8px 12px; }
+@media (max-width: 740px) { .chat-layout { grid-template-columns: 1fr; } }
 .bubble { padding: 12px 0; }
 .bubble + .bubble { border-top: 1px solid var(--border); }
 .bubble h3 { font-size: 13px; color: var(--accent); }

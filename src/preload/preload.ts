@@ -11,7 +11,7 @@ const desktop: DesktopApi = {
   importModel: (source) => ipcRenderer.invoke(channels.importModel, source),
   removeModel: (id) => ipcRenderer.invoke(channels.removeModel, id),
   finishSetup: (id) => ipcRenderer.invoke(channels.finishSetup, id),
-  generate: (id, messages) => ipcRenderer.invoke(channels.generate, id, messages),
+  generate: (id, messages, saveTo, profileId) => ipcRenderer.invoke(channels.generate, id, messages, saveTo, profileId),
   cancel: () => ipcRenderer.invoke(channels.cancel),
   onDelta: (listener) => {
     const receive = (_event: Electron.IpcRendererEvent, chunk: string) => listener(chunk);
@@ -25,6 +25,23 @@ const desktop: DesktopApi = {
     ipcRenderer.on(channels.downloadProgress, receive);
     return () => { ipcRenderer.off(channels.downloadProgress, receive); };
   },
+  searchCatalog: (query) => ipcRenderer.invoke(channels.searchCatalog, query),
+  catalogFiles: (repo) => ipcRenderer.invoke(channels.catalogFiles, repo),
+  downloadCatalog: (token) => ipcRenderer.invoke(channels.downloadCatalog, token),
+  openModelCard: (repo) => ipcRenderer.invoke(channels.openModelCard, repo),
+  chats: (query) => ipcRenderer.invoke(channels.chats, query),
+  chat: (id) => ipcRenderer.invoke(channels.chat, id),
+  renameChat: (id, name) => ipcRenderer.invoke(channels.renameChat, id, name),
+  pinChat: (id, pinned) => ipcRenderer.invoke(channels.pinChat, id, pinned),
+  removeChat: (id) => ipcRenderer.invoke(channels.removeChat, id),
+  profiles: () => ipcRenderer.invoke(channels.profiles),
+  saveProfile: (id, input) => ipcRenderer.invoke(channels.saveProfile, id, input),
+  duplicateProfile: (id) => ipcRenderer.invoke(channels.duplicateProfile, id),
+  removeProfile: (id) => ipcRenderer.invoke(channels.removeProfile, id),
+  exportProfile: (id) => ipcRenderer.invoke(channels.exportProfile, id),
+  importProfile: () => ipcRenderer.invoke(channels.importProfile),
+  relocateLibrary: () => ipcRenderer.invoke(channels.relocateLibrary),
+  cancelRelocation: () => ipcRenderer.invoke(channels.cancelRelocation),
 };
 
 contextBridge.exposeInMainWorld('localLLM', desktop);

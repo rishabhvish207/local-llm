@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
-import type { ModelInfo, Theme } from '../shared/desktop';
+import type { GgufMetadata, ModelInfo, Theme } from '../shared/desktop';
+import { ConversationStore, schema as conversationsSchema } from './conversations';
+import { ProfileStore, schema as profilesSchema } from './profiles';
 
 export type ModelRecord = Omit<ModelInfo, 'available'>;
 
@@ -18,13 +20,21 @@ const migrations = [
     ggufVersion INTEGER NOT NULL
   ) STRICT;
   CREATE INDEX models_added_at ON models(addedAt);`,
+  'ALTER TABLE models ADD COLUMN origin TEXT;',
+  conversationsSchema,
+  profilesSchema,
+  'ALTER TABLE models ADD COLUMN metadata TEXT;',
 ];
 
 export class WorkspaceDatabase {
   private readonly db: DatabaseSync;
+  readonly conversations: ConversationStore;
+  readonly profiles: ProfileStore;
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
+    this.conversations = new ConversationStore(this.db);
+    this.profiles = new ProfileStore(this.db);
     try {
       this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
@@ -71,16 +81,41 @@ export class WorkspaceDatabase {
   }
 
   listModels(): ModelRecord[] {
-    return this.db.prepare('SELECT * FROM models ORDER BY addedAt DESC').all() as unknown as ModelRecord[];
+    const models = this.db.prepare('SELECT * FROM models ORDER BY addedAt DESC').all() as unknown as (Omit<ModelRecord, 'metadata'> & { metadata: string | null })[];
+    return models.map(({ metadata, ...record }) => ({ ...record, metadata: metadata ? JSON.parse(metadata) as GgufMetadata : undefined }));
   }
 
   addModel(model: ModelRecord): void {
-    this.db.prepare('INSERT INTO models VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-      model.id, model.name, model.bytes, model.source, model.path, model.addedAt, model.ggufVersion);
+    this.db.prepare('INSERT INTO models (id, name, bytes, source, path, addedAt, ggufVersion, origin, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+      model.id, model.name, model.bytes, model.source, model.path, model.addedAt, model.ggufVersion, model.origin ?? null, model.metadata ? JSON.stringify(model.metadata) : null);
+  }
+
+  updateMetadata(id: string, metadata: GgufMetadata): void {
+    this.db.prepare('UPDATE models SET metadata=? WHERE id=? AND metadata IS NULL').run(JSON.stringify(metadata), id);
   }
 
   deleteModel(id: string): void {
     this.db.prepare('DELETE FROM models WHERE id=?').run(id);
+  }
+
+  clearSetting(key: string): void {
+    this.db.prepare('DELETE FROM settings WHERE key=?').run(key);
+  }
+
+  commitLibraryMove(models: { id: string; from: string; to: string }[], library: string, journal: string): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const update = this.db.prepare("UPDATE models SET path=? WHERE id=? AND path=? AND source='copy'");
+      for (const model of models) {
+        if (Number(update.run(model.to, model.id, model.from).changes) !== 1) throw new Error('The model index changed during relocation.');
+      }
+      this.setSetting('library', library);
+      this.setSetting('relocation', journal);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   close(): void {

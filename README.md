@@ -2,7 +2,7 @@
 
 LocalLLM is a Windows desktop application for running local AI models. The project is in active development.
 
-The Windows package includes the llama.cpp CPU runtime. First-run setup measures free space, lets you choose a model library, and tests an imported GGUF with real inference. The model library can keep a managed copy or reference the original file. Local chat streams replies and supports cancellation. Settings and the model inventory persist in SQLite. Chat messages currently live in memory for the session.
+The Windows package includes the llama.cpp CPU runtime. First-run setup measures free space, lets you choose a model library, and tests a GGUF with real inference. The model library supports managed copies, external references, and Hugging Face discovery with verified downloads. Local chat streams replies and supports cancellation. SQLite stores settings, model registrations, chat history, and profiles. Use Temporary chat for a conversation that stays in memory.
 
 The current package is unsigned. Windows may identify its publisher as unknown or display a SmartScreen warning.
 
@@ -25,6 +25,6 @@ powershell.exe -NoProfile -File scripts/fetch-test-model.ps1
 powershell.exe -NoProfile -File scripts/test-installed.ps1 -WithModel
 ```
 
-Add `-WithDownload` to exercise a live download, cancellation, retry, and checksum verification in the actual installer. See [getting started](docs/GETTING_STARTED.md) for the installed workflow.
+Add `-WithDownload` to exercise a live download, cancellation, retry, and checksum verification in the actual installer. Add `-WithCatalog` to test live search and an additional small GGUF variant. See [getting started](docs/GETTING_STARTED.md) for the installed workflow.
 
 See [third-party notices](docs/THIRD_PARTY_NOTICES.md) for details about the bundled runtime.

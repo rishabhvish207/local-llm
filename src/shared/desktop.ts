@@ -15,6 +15,23 @@ export const channels = {
   download: 'workspace:download-starter',
   cancelDownload: 'workspace:cancel-download',
   downloadProgress: 'workspace:download-progress',
+  searchCatalog: 'workspace:search-catalog',
+  catalogFiles: 'workspace:catalog-files',
+  downloadCatalog: 'workspace:download-catalog',
+  openModelCard: 'workspace:open-model-card',
+  chats: 'workspace:list-chats',
+  chat: 'workspace:open-chat',
+  renameChat: 'workspace:rename-chat',
+  pinChat: 'workspace:pin-chat',
+  removeChat: 'workspace:remove-chat',
+  profiles: 'workspace:list-profiles',
+  saveProfile: 'workspace:save-profile',
+  duplicateProfile: 'workspace:duplicate-profile',
+  removeProfile: 'workspace:remove-profile',
+  exportProfile: 'workspace:export-profile',
+  importProfile: 'workspace:import-profile',
+  relocateLibrary: 'workspace:relocate-library',
+  cancelRelocation: 'workspace:cancel-relocation',
 } as const;
 
 export const themes = ['dark', 'light', 'system'] as const;
@@ -44,6 +61,26 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  modelId: string | null;
+  profileId: string | null;
+  pinned: boolean;
+  updatedAt: string;
+}
+
+export interface Conversation extends ConversationSummary { messages: ChatMessage[] }
+export interface GenerationResult { answer: string; conversation?: ConversationSummary }
+
+export interface ProfileInput {
+  name: string;
+  instructions: string;
+  modelId: string | null;
+  temperature: number | null;
+}
+export interface Profile extends ProfileInput { id: string }
+
 export interface DiskSpace { path: string; freeBytes: number; totalBytes: number }
 
 export interface LibraryStatus {
@@ -51,6 +88,8 @@ export interface LibraryStatus {
   space?: DiskSpace;
   issue?: string;
 }
+
+export interface GgufMetadata { architecture?: string; quantization?: string; contextLength?: number }
 
 export interface ModelInfo {
   id: string;
@@ -60,8 +99,29 @@ export interface ModelInfo {
   path: string;
   addedAt: string;
   ggufVersion: number;
+  origin?: string | null;
+  metadata?: GgufMetadata;
   available: boolean;
 }
+
+export interface CatalogModel {
+  repo: string;
+  revision: string;
+  author: string;
+  license?: string;
+}
+
+export interface CatalogSearch { models: CatalogModel[]; fetchedAt: number; cached: boolean }
+
+export interface CatalogFile {
+  token: string;
+  path: string;
+  bytes: number;
+  checksum: string;
+  downloadable: boolean;
+}
+
+export interface CatalogFiles { files: CatalogFile[]; fetchedAt: number; cached: boolean }
 
 export interface SetupStatus {
   defaultParent: string;
@@ -71,6 +131,7 @@ export interface SetupStatus {
   runtime: RuntimeStatus;
   completed: boolean;
   verifiedModel?: string;
+  relocation?: { destination: string; cleanup: boolean };
 }
 
 export interface DesktopStatus {
@@ -96,10 +157,27 @@ export interface DesktopApi {
   importModel(source: ModelInfo['source']): Promise<ModelInfo | undefined>;
   removeModel(id: string): Promise<number | undefined>;
   finishSetup(modelId?: string): Promise<void>;
-  generate(modelId: string, messages: ChatMessage[]): Promise<string>;
+  generate(modelId: string, messages: ChatMessage[], saveTo: string | null, profileId: string | null): Promise<GenerationResult>;
   cancel(): Promise<void>;
   onDelta(listener: (chunk: string) => void): () => void;
   downloadStarter(): Promise<ModelInfo>;
   cancelDownload(): Promise<void>;
   onDownloadProgress(listener: (progress: DownloadProgress) => void): () => void;
+  searchCatalog(query: string): Promise<CatalogSearch>;
+  catalogFiles(repo: string): Promise<CatalogFiles>;
+  downloadCatalog(token: string): Promise<ModelInfo | undefined>;
+  openModelCard(repo: string): Promise<void>;
+  chats(query: string): Promise<ConversationSummary[]>;
+  chat(id: string): Promise<Conversation>;
+  renameChat(id: string, name: string): Promise<void>;
+  pinChat(id: string, pinned: boolean): Promise<void>;
+  removeChat(id: string): Promise<boolean>;
+  profiles(): Promise<Profile[]>;
+  saveProfile(id: string | null, input: ProfileInput): Promise<Profile>;
+  duplicateProfile(id: string): Promise<Profile>;
+  removeProfile(id: string): Promise<boolean>;
+  exportProfile(id: string): Promise<boolean>;
+  importProfile(): Promise<Profile | undefined>;
+  relocateLibrary(): Promise<boolean>;
+  cancelRelocation(): Promise<void>;
 }

@@ -1,4 +1,4 @@
-param([switch]$WithModel, [switch]$WithDownload)
+param([switch]$WithModel, [switch]$WithDownload, [switch]$WithCatalog)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $project
@@ -12,6 +12,7 @@ if ($run.ExitCode -ne 0) { throw "Installer exited with $($run.ExitCode)" }
 $env:LOCALLLM_EXE = Join-Path $install 'LocalLLM.exe'
 if ($WithModel) { $env:LOCALLLM_TEST_MODEL = Join-Path $project '.cache/SmolLM2-135M-Instruct-Q4_K_M.gguf' }
 if ($WithDownload) { $env:LOCALLLM_TEST_DOWNLOAD = '1' }
+if ($WithCatalog) { $env:LOCALLLM_TEST_CATALOG = '1' }
 $uninstaller = Join-Path $install 'Uninstall LocalLLM.exe'
 try {
     if (!(Test-Path -LiteralPath $env:LOCALLLM_EXE)) { throw 'The installer did not create LocalLLM.exe at the requested destination.' }

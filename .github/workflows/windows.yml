@@ -23,6 +23,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
       - name: Fetch and verify the CPU runtime
         shell: powershell
         run: powershell.exe -NoProfile -File scripts/fetch-runtime.ps1

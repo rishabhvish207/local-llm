@@ -142,7 +142,7 @@ export class RuntimeManager {
     });
   }
 
-  async chat(modelPath: string, modelBytes: number, messages: ChatMessage[], onText: (text: string) => void, maxTokens = 384): Promise<string> {
+  async chat(modelPath: string, modelBytes: number, messages: ChatMessage[], onText: (text: string) => void, maxTokens = 384, temperature?: number): Promise<string> {
     if (this.operation) throw new Error('Wait for the current generation or stop it first.');
     const controller = new AbortController();
     this.operation = controller;
@@ -152,7 +152,7 @@ export class RuntimeManager {
       const server = await this.start(modelPath, modelBytes, controller.signal);
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300_000)]);
       const response = await this.request(server, '/v1/chat/completions', signal, {
-        model: server.alias, messages, stream: true, max_tokens: maxTokens,
+        model: server.alias, messages, stream: true, max_tokens: maxTokens, temperature,
       });
       if (!response.ok || !response.body) throw new Error(`The model could not generate a response (HTTP ${response.status}).`);
       let pending = '';

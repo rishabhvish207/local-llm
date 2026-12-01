@@ -1,12 +1,15 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
-import { mkdir, realpath, statfs } from 'node:fs/promises';
+import { mkdir, open, realpath, statfs, writeFile } from 'node:fs/promises';
 import { arch, cpus, totalmem, version } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { channels, desktopUrl, themes } from '../shared/desktop';
-import type { ChatMessage, DesktopStatus, SetupStatus, Theme } from '../shared/desktop';
+import type { ChatMessage, DesktopStatus, GenerationResult, ProfileInput, SetupStatus, Theme } from '../shared/desktop';
 import { WorkspaceDatabase } from './database';
+import { ModelCatalog } from './catalog';
+import { starterDownload } from './download';
+import type { ModelDownload } from './download';
 import { ModelLibrary, volumes } from './library';
 import { RuntimeManager } from './runtime';
 
@@ -22,6 +25,7 @@ let database: WorkspaceDatabase | undefined;
 let runtime: RuntimeManager | undefined;
 let activeTask: Promise<unknown> | undefined;
 let activeDownload: AbortController | undefined;
+let activeRelocation: AbortController | undefined;
 let closing = false;
 
 function exclusive<T>(action: () => Promise<T>): Promise<T> {
@@ -46,7 +50,7 @@ function register(channel: string, count: number, handler: (event: IpcMainInvoke
 }
 
 function modelId(input: unknown): string {
-  if (typeof input !== 'string' || !/^[\da-f-]{36}$/i.test(input)) throw new Error('Invalid model identifier.');
+  if (typeof input !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(input)) throw new Error('Invalid identifier.');
   return input;
 }
 
@@ -64,13 +68,24 @@ function chatMessages(input: unknown): ChatMessage[] {
   return messages;
 }
 
+function profileInput(input: unknown): ProfileInput {
+  if (!input || typeof input !== 'object') throw new Error('Enter a valid profile.');
+  const { name, instructions, modelId: linkedModel, temperature } = input as Partial<ProfileInput>;
+  if (typeof name !== 'string' || !name.trim() || name.length > 60 || typeof instructions !== 'string' || instructions.length > 2800 ||
+      (temperature !== null && (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 2))) {
+    throw new Error('Provide a profile name, up to 2,800 characters of instructions, and a temperature between 0 and 2 or the runtime default.');
+  }
+  return { name: name.trim(), instructions: instructions.trim(), modelId: linkedModel === null ? null : modelId(linkedModel), temperature };
+}
+
 function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: RuntimeManager) {
   const defaultParent = app.getPath('documents');
+  const catalog = new ModelCatalog(db);
   let candidate: string | undefined;
   register(channels.setup, 0, async (): Promise<SetupStatus> => {
     const [storage, disks, models, runtimeStatus] = await Promise.all([library.status(), volumes(), library.list(), engine.status()]);
     const setup = db.getSetting('completedSetup');
-    return { defaultParent, library: storage, disks, models, runtime: runtimeStatus, completed: setup !== undefined,
+    return { defaultParent, library: storage, disks, models, runtime: runtimeStatus, completed: setup !== undefined, relocation: library.relocationStatus(),
       verifiedModel: models.some((model) => model.id === setup && model.available) ? setup : undefined };
   });
   register(channels.pickLibrary, 0, () => exclusive(async () => {
@@ -85,24 +100,60 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     await library.configure(candidate ?? defaultParent);
     candidate = undefined;
   }));
+  register(channels.relocateLibrary, 0, () => exclusive(async () => {
+    const controller = new AbortController();
+    activeRelocation = controller;
+    try {
+      if (library.relocationStatus()) {
+        await engine.stop();
+        await library.resumeMove(controller.signal);
+        return true;
+      }
+      const chosen = await dialog.showOpenDialog(window!, { title: 'Choose a new model library folder', properties: ['openDirectory', 'dontAddToRecent'] });
+      if (chosen.canceled || !chosen.filePaths[0]) return false;
+      const destination = await library.preview(chosen.filePaths[0]);
+      const confirmation = await dialog.showMessageBox(window!, { type: 'question', buttons: ['Cancel', 'Move models'], defaultId: 0, cancelId: 0,
+        message: `Move the library to ${join(destination.path, 'LocalLLM Models')}?`,
+        detail: 'The app copies and verifies the managed files before switching libraries, then removes those verified originals.' });
+      if (confirmation.response !== 1 || closing) return false;
+      await engine.stop();
+      await library.startMove(destination.path, controller.signal);
+      return true;
+    } catch (error) {
+      if (controller.signal.aborted) throw controller.signal.reason;
+      throw error;
+    } finally { activeRelocation = undefined; }
+  }));
+  register(channels.cancelRelocation, 0, () => activeRelocation?.abort(new Error('Library move stopped. Resume it from Models.')));
   register(channels.importModel, 1, (_event, [source]) => exclusive(async () => {
     if (source !== 'copy' && source !== 'reference') throw new Error('Choose copy or reference.');
     const result = await dialog.showOpenDialog(window!, { title: 'Import a local GGUF model', properties: ['openFile', 'dontAddToRecent'],
       filters: [{ name: 'GGUF models', extensions: ['gguf'] }] });
     return result.canceled || !result.filePaths[0] ? undefined : library.import(result.filePaths[0], source);
   }));
-  register(channels.download, 0, ({ sender }) => exclusive(async () => {
+  async function install(manifest: ModelDownload, { sender }: IpcMainInvokeEvent) {
     const controller = new AbortController();
     activeDownload = controller;
     try {
-      return await library.installStarter(controller.signal, (progress) => {
+      return await library.installDownload(manifest, controller.signal, (progress) => {
         if (!sender.isDestroyed()) sender.send(channels.downloadProgress, progress);
       });
     } finally {
       activeDownload = undefined;
     }
+  }
+  register(channels.download, 0, (event) => exclusive(() => install(starterDownload, event)));
+  register(channels.cancelDownload, 0, () => activeDownload?.abort(new Error('Download stopped. Select the model again to retry.')));
+  register(channels.searchCatalog, 1, (_event, [query]) => exclusive(() => catalog.search(query)));
+  register(channels.catalogFiles, 1, (_event, [repo]) => exclusive(() => catalog.files(repo)));
+  register(channels.openModelCard, 1, (_event, [repo]) => shell.openExternal(catalog.card(repo)));
+  register(channels.downloadCatalog, 1, (event, [token]) => exclusive(async () => {
+    const manifest = catalog.download(token);
+    const decision = await dialog.showMessageBox(window!, { type: 'question', buttons: ['Cancel', 'Download'], defaultId: 0, cancelId: 0,
+      message: `Download ${manifest.name}?`, detail: `Hugging Face will transfer ${(manifest.bytes / 1024 ** 2).toLocaleString(undefined, { maximumFractionDigits: 1 })} MiB to your model library.` });
+    if (decision.response !== 1 || closing) return undefined;
+    return install(manifest, event);
   }));
-  register(channels.cancelDownload, 0, () => activeDownload?.abort(new Error('Download stopped. Select Download starter model to retry.')));
   register(channels.removeModel, 1, (_event, [id]) => exclusive(async () => {
     const model = db.listModels().find((entry) => entry.id === modelId(id));
     if (!model) throw new Error('The model is no longer registered.');
@@ -124,8 +175,89 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     if (!reply.trim()) throw new Error('The runtime loaded the model but its test reply was empty. Try again or choose another model.');
     db.setSetting('completedSetup', model.id);
   }));
-  register(channels.generate, 2, (event, [id, history]) => exclusive(async () => {
-    const messages = chatMessages(history);
+  register(channels.chats, 1, (_event, [query]) => {
+    if (typeof query !== 'string' || query.length > 100) throw new Error('Invalid chat search.');
+    return db.conversations.list(query.trim());
+  });
+  register(channels.chat, 1, (_event, [id]) => db.conversations.open(modelId(id)));
+  register(channels.renameChat, 2, (_event, [id, title]) => exclusive(async () => {
+    if (typeof title !== 'string' || title.length > 100 || !title.trim()) throw new Error('Enter a title between 1 and 100 characters.');
+    db.conversations.rename(modelId(id), title.trim());
+  }));
+  register(channels.pinChat, 2, (_event, [id, pinned]) => exclusive(async () => {
+    if (typeof pinned !== 'boolean') throw new Error('Invalid pin state.');
+    db.conversations.pin(modelId(id), pinned);
+  }));
+  register(channels.removeChat, 1, (_event, [id]) => exclusive(async () => {
+    const chat = db.conversations.open(modelId(id));
+    const confirmation = await dialog.showMessageBox(window!, { type: 'warning', message: `Delete ${chat.title}?`,
+      detail: 'The workspace will permanently delete this chat and its saved messages.', buttons: ['Cancel', 'Delete chat'], defaultId: 0, cancelId: 0 });
+    if (confirmation.response !== 1) return false;
+    db.conversations.remove(chat.id);
+    return true;
+  }));
+  register(channels.profiles, 0, () => db.profiles.list());
+  register(channels.saveProfile, 2, (_event, [id, values]) => exclusive(async () => {
+    const input = profileInput(values);
+    if (input.modelId && !db.listModels().some((model) => model.id === input.modelId)) throw new Error('Choose a model from your library.');
+    return db.profiles.save(id === null ? null : modelId(id), input);
+  }));
+  register(channels.duplicateProfile, 1, (_event, [id]) => exclusive(async () => db.profiles.duplicate(modelId(id))));
+  register(channels.removeProfile, 1, (_event, [id]) => exclusive(async () => {
+    const profile = db.profiles.get(modelId(id));
+    const decision = await dialog.showMessageBox(window!, { type: 'warning', message: `Delete the profile ${profile.name}?`,
+      buttons: ['Cancel', 'Delete profile'], defaultId: 0, cancelId: 0 });
+    if (decision.response !== 1) return false;
+    db.profiles.remove(profile.id);
+    return true;
+  }));
+  register(channels.exportProfile, 1, (_event, [id]) => exclusive(async () => {
+    const { name, instructions, modelId: linkedModel, temperature } = db.profiles.get(modelId(id));
+    const filename = name.replace(/[^\p{L}\d _-]/gu, '_').trim() || 'profile';
+    const result = await dialog.showSaveDialog(window!, { title: 'Export profile', defaultPath: `LocalLLM ${filename}.json`,
+      filters: [{ name: 'LocalLLM profile', extensions: ['json'] }], properties: ['dontAddToRecent'] });
+    if (result.canceled || !result.filePath) return false;
+    const output = JSON.stringify({ type: 'localllm.profile', version: 1, profile: { name, instructions, modelId: linkedModel, temperature } }, null, 2);
+    await writeFile(result.filePath, `${output}\n`, { encoding: 'utf8', flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'EEXIST') throw new Error('Choose a new filename to export this profile.');
+      throw error;
+    });
+    return true;
+  }));
+  register(channels.importProfile, 0, () => exclusive(async () => {
+    const result = await dialog.showOpenDialog(window!, { title: 'Import profile', properties: ['openFile', 'dontAddToRecent'],
+      filters: [{ name: 'LocalLLM profile', extensions: ['json'] }] });
+    if (result.canceled || !result.filePaths[0]) return undefined;
+    const file = await open(result.filePaths[0], 'r');
+    try {
+      const data = Buffer.alloc(32_769);
+      const { bytesRead } = await file.read(data);
+      if (bytesRead === 0 || bytesRead >= data.length || !(await file.stat()).isFile()) throw new Error('Choose a LocalLLM profile export smaller than 32 KiB.');
+      let document: { type?: unknown; version?: unknown; profile?: unknown };
+      try { document = JSON.parse(data.subarray(0, bytesRead).toString('utf8')); }
+      catch { throw new Error('The selected profile file is not valid JSON.'); }
+      if (document?.type !== 'localllm.profile' || document.version !== 1) throw new Error('The profile export version is unsupported.');
+      const input = profileInput(document.profile);
+      if (input.modelId && !db.listModels().some(({ id }) => id === input.modelId)) input.modelId = null;
+      return db.profiles.save(null, input);
+    } finally { await file.close(); }
+  }));
+  register(channels.generate, 4, (event, [id, history, saveTo, profileId]) => exclusive(async (): Promise<GenerationResult> => {
+    const input = chatMessages(history);
+    const prompt = input.at(-1)!;
+    const savedId = saveTo === null || saveTo === 'new' ? undefined : modelId(saveTo);
+    const profile = profileId === null ? undefined : db.profiles.get(modelId(profileId));
+    const base = savedId ? db.conversations.recent(savedId) : saveTo === null ? input.slice(0, -1) : [];
+    // Reserve context for the reply and include recent complete turns as space allows.
+    let characters = prompt.content.length + (profile?.instructions.length ?? 0);
+    const messages = [prompt];
+    for (let index = base.length - 2; index >= 0; index -= 2) {
+      const turn = base.slice(index, index + 2);
+      characters += turn.reduce((sum, message) => sum + message.content.length, 0);
+      if (characters > 5500) break;
+      messages.unshift(...turn);
+    }
+    if (profile?.instructions) messages.unshift({ role: 'system', content: profile.instructions });
     const model = await library.get(modelId(id));
     if (closing) throw new Error('LocalLLM is closing.');
     const sender = event.sender;
@@ -136,12 +268,14 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
       pending = '';
     };
     try {
-      return await engine.chat(model.path, model.bytes, messages, (text) => {
+      const answer = await engine.chat(model.path, model.bytes, messages, (text) => {
         pending += text;
         if (performance.now() < next) return;
         next = performance.now() + 40;
         flush();
-      });
+      }, undefined, profile?.temperature ?? undefined);
+      if (!answer.trim()) throw new Error('The model returned an empty response. Try a different prompt.');
+      return { answer, conversation: saveTo === null ? undefined : db.conversations.saveExchange(savedId, model.id, prompt.content, answer, profile?.id ?? null) };
     } finally {
       flush();
     }
@@ -222,6 +356,7 @@ if (app.requestSingleInstanceLock()) {
     if (closing) return;
     closing = true;
     activeDownload?.abort(new Error('LocalLLM is closing.'));
+    activeRelocation?.abort(new Error('LocalLLM is closing.'));
     if (!runtime) return;
     event.preventDefault();
     void runtime.stop().then(() => activeTask?.catch(() => undefined)).finally(() => app.quit());

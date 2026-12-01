@@ -13,6 +13,7 @@
     "start": "electron .",
     "dev": "npm run build && npm start",
     "package:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "test": "node --test test/database.test.mjs",
     "test:desktop": "node --test test/desktop.test.mjs"
   },
   "devDependencies": {
