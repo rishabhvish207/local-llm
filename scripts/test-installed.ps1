@@ -1,8 +1,9 @@
-param([switch]$WithModel, [switch]$WithDownload, [switch]$WithCatalog)
+param([switch]$WithModel, [switch]$WithDownload, [switch]$WithCatalog, [switch]$WithReasoning, [switch]$Screenshots)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $project
-$installer = Join-Path $project 'release/LocalLLM-0.1.0-Windows-x64-Setup.exe'
+$version = (Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json).version
+$installer = Join-Path $project "release/LocalLLM-$version-Windows-x64-Setup.exe"
 $install = Join-Path $project ('.cache/install-smoke-' + [guid]::NewGuid().ToString('N'))
 $existingUninstallers = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
     Get-ItemProperty | Where-Object DisplayName -eq 'LocalLLM'
@@ -13,6 +14,8 @@ $env:LOCALLLM_EXE = Join-Path $install 'LocalLLM.exe'
 if ($WithModel) { $env:LOCALLLM_TEST_MODEL = Join-Path $project '.cache/SmolLM2-135M-Instruct-Q4_K_M.gguf' }
 if ($WithDownload) { $env:LOCALLLM_TEST_DOWNLOAD = '1' }
 if ($WithCatalog) { $env:LOCALLLM_TEST_CATALOG = '1' }
+if ($WithReasoning) { $env:LOCALLLM_TEST_REASONING = Join-Path $project '.cache/Qwen3-0.6B-Q4_K_M.gguf' }
+if ($Screenshots) { $env:LOCALLLM_SCREENSHOTS = '1' }
 $uninstaller = Join-Path $install 'Uninstall LocalLLM.exe'
 try {
     if (!(Test-Path -LiteralPath $env:LOCALLLM_EXE)) { throw 'The installer did not create LocalLLM.exe at the requested destination.' }

@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Aperture, ArrowLeft, Cpu, Database, Folder, HardDrive, MessageSquare, Send, Settings2, ShieldCheck, Square, UserRound } from 'lucide-react';
+import { Aperture, ArrowLeft, Cpu, Database, Folder, HardDrive, MessageSquare, PanelLeft, Send, Settings2, ShieldCheck, Square, UserRound } from 'lucide-react';
 import { starterModel } from '../shared/desktop';
-import type { CatalogFiles, CatalogSearch, ChatMessage, ConversationSummary, DesktopApi, DesktopStatus, DiskSpace, DownloadProgress, Profile, ProfileInput, SetupStatus, Theme } from '../shared/desktop';
+import type { CatalogFiles, CatalogSearch, ChatMessage, ConversationSummary, DesktopApi, DesktopStatus, DiskSpace, DownloadProgress, GenerationMetrics, Profile, ProfileInput, SetupStatus, Theme } from '../shared/desktop';
+import { ChatBubble } from './features/chat/message';
+import { GenerationPanel } from './features/settings/generation';
 import './styles.css';
 
 declare global {
@@ -24,7 +26,11 @@ function App() {
   const [candidate, setCandidate] = useState<DiskSpace>();
   const [selected, setSelected] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [delta, setDelta] = useState('');
+  const [stream, setStream] = useState<{ answer: string; reasoning: string; stage?: string; metrics?: GenerationMetrics }>();
+  const activeStream = useRef<{ id: string; answer: string; reasoning: string }>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const chatScroll = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
   const [draft, setDraft] = useState('');
   const [progress, setProgress] = useState<DownloadProgress>();
   const [history, setHistory] = useState<ConversationSummary[]>([]);
@@ -45,13 +51,25 @@ function App() {
       setProfiles(savedProfiles);
       setView(initial.completed ? 'chat' : 'setup');
     }).catch((reason: Error) => setError(reason.message));
-    const offMessage = window.localLLM.onDelta((chunk) => setDelta((current) => current + chunk));
+    const offMessage = window.localLLM.onDelta((update) => {
+      const active = activeStream.current;
+      if (!active || active.id !== update.operationId) return;
+      if (update.type === 'answer' || update.type === 'reasoning') active[update.type] += update.text;
+      const { answer, reasoning } = active;
+      setStream((previous) => ({ ...previous, answer, reasoning,
+        ...(update.type === 'status' ? { stage: update.stage } : {}), ...(update.type === 'metrics' ? { metrics: update.metrics } : {}),
+      }));
+    });
     const offDownload = window.localLLM.onDownloadProgress(setProgress);
     return () => { offMessage(); offDownload(); };
   }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = status?.theme ?? 'dark';
   }, [status?.theme]);
+  useEffect(() => {
+    const panel = chatScroll.current;
+    if (panel && follow.current) panel.scrollTop = panel.scrollHeight;
+  }, [messages, stream, view]);
 
   async function changeTheme(theme: Theme) {
     try {
@@ -79,7 +97,8 @@ function App() {
     setSavedChat(undefined);
     setTemporary(isTemporary);
     setMessages([]);
-    setDelta('');
+    setStream(undefined);
+    follow.current = true;
     setDraft('');
     setRename(undefined);
     setError('');
@@ -102,29 +121,39 @@ function App() {
     setView(destination);
   }
 
-  async function send() {
-    const prompt = draft.trim();
-    if (!prompt || !modelId || busy) return;
+  async function send(override?: string) {
+    const prompt = (override ?? draft).trim();
+    if (!prompt || !modelId || busy || activeStream.current) return;
+    const operation = { id: crypto.randomUUID(), answer: '', reasoning: '' };
+    activeStream.current = operation;
     const context: ChatMessage[] = [...messages, { role: 'user', content: prompt }];
-    setDraft('');
+    if (!override) setDraft('');
+    setError('');
+    follow.current = true;
     setMessages(context);
-    setDelta('');
-    await run('Generating', async () => {
-      try {
-        const input = temporary ? context.slice(-39) : context.slice(-1);
-        const activeProfile = profiles.find(({ id }) => id === profileId);
-        const { answer, conversation } = await window.localLLM.generate(modelId, input, temporary ? null : savedChat?.id ?? 'new', activeProfile?.id ?? null);
-        setMessages([...context, { role: 'assistant', content: answer }]);
-        if (conversation) {
-          setSavedChat(conversation);
-          await refreshHistory();
-        }
-      } catch (error) {
+    setStream({ answer: '', reasoning: '' });
+    try {
+      const input = temporary ? context.slice(-39).filter((message) => message.content.trim()).map(({ role, content }) => ({ role, content })) : context.slice(-1);
+      const activeProfile = profiles.find(({ id }) => id === profileId);
+      const result = await window.localLLM.generate(modelId, input, temporary ? null : savedChat?.id ?? 'new', activeProfile?.id ?? null, operation.id);
+      if (!temporary && !result.conversation && result.completion.reason === 'stopped') {
         setMessages(messages);
-        setDraft(prompt);
-        throw error;
-      } finally { setDelta(''); }
-    });
+        if (!override) setDraft((current) => current || prompt);
+      } else {
+        setMessages([...context, { role: 'assistant', content: result.answer, reasoning: result.reasoning, generation: result.completion }]);
+      }
+      if (result.conversation) {
+        setSavedChat(result.conversation);
+        await refreshHistory();
+      }
+    } catch (error) {
+      setMessages([...context, { role: 'assistant', content: operation.answer, reasoning: operation.reasoning,
+        generation: { reason: 'failed', detail: error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : 'Generation failed.' } }]);
+      if (!override && !operation.answer && !operation.reasoning) setDraft((current) => current || prompt);
+    } finally {
+      activeStream.current = null;
+      setStream(undefined);
+    }
   }
 
   function chooseFolder() { return run('Choosing folder', async () => {
@@ -162,7 +191,7 @@ function App() {
     setNotice(`${model.name} installed and SHA-256 verified.`);
   }); }
 
-  return <div className="shell">
+  return <div className={view === 'chat' ? 'shell workspace-shell' : 'shell'}>
     <header className="topbar">
       <div className="brand"><span className="brand-icon"><Aperture size={19} aria-hidden /></span>LocalLLM</div>
       <nav aria-label="Workspace">
@@ -231,6 +260,7 @@ function App() {
             <option value="dark">Dark</option><option value="light">Light</option><option value="system">Use Windows setting</option>
           </select>
         </section>
+        <GenerationPanel cores={status?.logicalCores ?? 1} />
         <section className="panel"><h2>Setup and repair</h2><p className="muted">Open the setup tools to check the runtime and model storage.</p>
           <div className="actions"><button className="secondary" onClick={() => navigate('setup')}>Open setup</button></div></section>
       </> : view === 'models' && setup ? <>
@@ -263,24 +293,25 @@ function App() {
           <StarterDownload disabled={!!busy || !setup.library?.space} onDownload={downloadStarter} /></section>}
         <ModelCatalog run={run} disabled={!!busy} install={downloadCatalog} canInstall={!!setup.library?.space} memoryBytes={status?.memoryBytes} />
       </> : view === 'profiles' && setup ? <Profiles profiles={profiles} setup={setup} busy={!!busy} refresh={refreshProfiles} run={run} /> : view === 'chat' && setup ? <>
-        <div className="chat-layout">
-          <aside className="panel history" aria-label="Chat history">
+        <div className={`chat-layout${collapsed ? ' collapsed' : ''}`}>
+          <aside className="history" aria-label="Chat history" hidden={collapsed}>
             <h2>Chat history</h2>
-            <div className="actions"><button className="secondary" disabled={!!busy} onClick={() => newChat(false)}>New chat</button>
-              <button className="quiet" disabled={!!busy} onClick={() => newChat(true)}>Temporary chat</button></div>
+            <div className="actions"><button className="secondary" disabled={!!busy || !!stream} onClick={() => newChat(false)}>New chat</button>
+              <button className="quiet" disabled={!!busy || !!stream} onClick={() => newChat(true)}>Temporary chat</button></div>
             <form className="history-search" onSubmit={(event) => { event.preventDefault(); void run('Searching chats', () => refreshHistory()); }}>
               <label className="sr-only" htmlFor="history-query">Search chats</label>
               <input id="history-query" type="search" placeholder="Search chats" maxLength={100} value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} />
               <button className="secondary" disabled={!!busy}>Search</button>
             </form>
             <ul>{history.map((conversation) => <li key={conversation.id}>
-              <button className="history-item" disabled={!!busy} aria-current={savedChat?.id === conversation.id ? 'true' : undefined} onClick={() => void openChat(conversation.id)}>
+              <button className="history-item" disabled={!!busy || !!stream} aria-current={savedChat?.id === conversation.id ? 'true' : undefined} onClick={() => void openChat(conversation.id)}>
                 {conversation.pinned && <span className="muted">Pinned · </span>}{conversation.title}</button>
             </li>)}</ul>
             {!history.length && <p className="muted">{historyQuery ? 'No matching chats.' : 'Saved chats appear here.'}</p>}
           </aside>
-          <div>
-        <div className="intro"><h1>Local chat</h1><p>{temporary ? 'Temporary chat · stays in memory' : savedChat?.title ?? 'Messages are saved in this workspace.'}</p></div>
+          <div className="chat-column">
+        <div className="chat-title"><button className="icon-button" type="button" title={collapsed ? 'Show history' : 'Hide history'} aria-label={collapsed ? 'Show history' : 'Hide history'} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><PanelLeft size={18} aria-hidden /></button>
+          <div><h1>Local chat</h1><p>{temporary ? 'Temporary chat' : savedChat?.title ?? 'New conversation'}</p></div></div>
         {savedChat && <section className="panel">
           {rename !== undefined ? <form className="history-search" onSubmit={(event) => {
             event.preventDefault();
@@ -303,24 +334,34 @@ function App() {
             </div>}
         </section>}
         {modelId ? <>
-          <section className="panel conversation-options"><ModelSelect setup={setup} id={modelId} change={setSelected} disabled={!!busy} />
-            <label className="model-select">AI profile<select value={profiles.some(({ id }) => id === profileId) ? profileId : ''} disabled={!!busy} onChange={(event) => {
+          <div className="conversation-scroll" ref={chatScroll} onScroll={(event) => {
+            const target = event.currentTarget;
+            follow.current = target.scrollHeight - target.scrollTop - target.clientHeight < 100;
+          }}><section className="chat" aria-label="Conversation">
+            {messages.length === 0 && <div className="chat-empty"><h2>What would you like to work on?</h2><p className="muted">Your selected model runs on this device.</p></div>}
+            {messages.map((message, index) => <ChatBubble key={index} message={message} recover={index === messages.length - 1 && !stream ? (action) => {
+              if (action === 'continue') void send('Continue the previous answer from where it stopped.');
+              else { const previous = messages[index - 1]; if (previous?.role === 'user') void send(previous.content); }
+            } : undefined} />)}
+            {stream && (stream.answer || stream.reasoning) && <ChatBubble message={{ role: 'assistant', content: stream.answer, reasoning: stream.reasoning }} streaming />}
+          </section></div>
+          <div className="composer-wrap"><form className="composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+            <label className="sr-only" htmlFor="message">Message</label>
+            <textarea id="message" value={draft} rows={1} maxLength={16000} placeholder="Write a message" onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
+            }} />
+            <div className="composer-controls"><ModelSelect setup={setup} id={modelId} change={setSelected} disabled={!!busy || !!stream} />
+            <label className="model-select">AI profile<select value={profiles.some(({ id }) => id === profileId) ? profileId : ''} disabled={!!busy || !!stream} onChange={(event) => {
               const profile = profiles.find(({ id }) => id === event.target.value);
               setProfileId(profile?.id ?? '');
               if (profile?.modelId && setup.models.some((model) => model.id === profile.modelId && model.available)) setSelected(profile.modelId);
             }}><option value="">No profile</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
-          </section>
-          <section className="panel chat" aria-label="Conversation">
-            {messages.length === 0 && <p className="muted">Start a conversation with the selected model.</p>}
-            {messages.map((message, index) => <ChatBubble key={index} message={message} />)}
-            {delta && <ChatBubble message={{ role: 'assistant', content: delta }} />}
-          </section>
-          <form className="composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-            <label className="sr-only" htmlFor="message">Message</label>
-            <textarea id="message" value={draft} maxLength={16000} placeholder="Write a message" onChange={(event) => setDraft(event.target.value)} />
-            {busy === 'Generating' ? <button className="secondary" type="button" onClick={() => void window.localLLM.cancel()}><Square size={16} aria-hidden /> Stop</button>
-              : <button className="primary" type="submit" disabled={!!busy || !draft.trim()}><Send size={16} aria-hidden /> Send</button>}
-          </form>
+            {stream ? <button className="secondary composer-send" type="button" onClick={() => void window.localLLM.cancel(activeStream.current?.id)}><Square size={16} aria-hidden /> Stop</button>
+              : <button className="primary composer-send" type="submit" disabled={!!busy || !draft.trim()}><Send size={16} aria-hidden /> Send</button>}</div>
+          </form>{stream && <p className="composer-status" role="status">
+            {stream.stage === 'budgeting' ? 'Checking context' : stream.stage === 'generating' ? 'Generating' : 'Preparing model'}
+            {stream.metrics?.inputTokens !== undefined && ` · ${stream.metrics.inputTokens.toLocaleString()} / ${stream.metrics.context?.toLocaleString()} context tokens`}
+          </p>}</div>
         </> : <section className="panel"><h2>Model needed</h2><p className="muted">Import a local GGUF to use chat.</p><div className="actions"><button className="primary" onClick={() => navigate('models')}>Open model library</button></div></section>}
           </div>
         </div>
@@ -454,9 +495,6 @@ function ModelSelect({ setup, id, change, disabled }: { setup: SetupStatus; id: 
   </select></label>;
 }
 
-function ChatBubble({ message }: { message: ChatMessage }) {
-  return <article className={`bubble ${message.role}`}><h3>{message.role === 'user' ? 'You' : 'Local model'}</h3><p>{message.content}</p></article>;
-}
 
 function Check({ icon, label, value, detail }: { icon: React.ReactNode; label: string; value: string; detail: string }) {
   return <div className="check">

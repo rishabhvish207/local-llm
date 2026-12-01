@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 development builds
+
+- Configurable output limits and token-aware context budgeting, with explicit completion states and recoverable partial replies.
+- Streaming Markdown, code highlighting and copying, and separate model-provided reasoning.
+- Near-black workspace, collapsible history, and a bottom composer with model and profile selection.
+
 ## 0.1.0 development builds
 
 - Windows x64 per-user NSIS packaging with a bundled llama.cpp CPU build and SQLite workspace settings.

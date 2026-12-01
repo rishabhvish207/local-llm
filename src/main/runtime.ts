@@ -6,7 +6,9 @@ import { createServer } from 'node:net';
 import { freemem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ChatMessage, RuntimeStatus } from '../shared/desktop';
+import { generationDefaults } from '../shared/desktop';
+import type { ChatMessage, GenerationMetrics, GenerationSettings, GenerationUpdate, InferenceResult, RuntimeStatus } from '../shared/desktop';
+import { readChatStream } from './chat-stream';
 
 const loopback = '127.0.0.1';
 
@@ -31,13 +33,10 @@ interface RuntimeProcess {
   key: string;
   alias: string;
   modelPath: string;
+  context: number;
+  threads: number;
   exited: Promise<number | null>;
   failure?: Error;
-}
-
-interface ChatChunk {
-  choices?: { delta?: { content?: string; reasoning_content?: string } }[];
-  error?: { message?: string };
 }
 
 export class RuntimeManager {
@@ -45,7 +44,6 @@ export class RuntimeManager {
   private operation?: AbortController;
   private operationFinished?: Promise<void>;
   private phase: RuntimeStatus['phase'] = 'idle';
-  private recentOutput = '';
 
   constructor(private readonly executable: string, private readonly dataPath: string) {}
 
@@ -67,69 +65,72 @@ export class RuntimeManager {
   private async stopChild(): Promise<void> {
     const server = this.server;
     if (!server) return;
-    server.child.kill();
-    await server.exited;
+    const wait = () => Promise.race([server.exited.then(() => true), delay(2_000, false, { ref: false })]);
+    server.child.kill('SIGTERM');
+    if (await wait()) return;
+    server.child.kill('SIGKILL');
+    if (!(await wait())) throw new Error('The managed runtime has not exited. Retry after its process closes.');
   }
 
-  private async start(modelPath: string, bytes: number, signal: AbortSignal): Promise<RuntimeProcess> {
-    if (this.server?.modelPath === modelPath && this.phase === 'ready') return this.server;
+  private async start(modelPath: string, bytes: number, context: number, threads: number, signal: AbortSignal): Promise<RuntimeProcess> {
+    if (this.server?.modelPath === modelPath && this.server.context === context && this.server.threads === threads && this.phase === 'ready') return this.server;
     await this.stopChild();
     if (bytes + 256 * 1024 ** 2 > freemem()) throw new Error('This model may exceed available RAM. Close other applications or use a smaller GGUF.');
     await access(this.executable).catch(() => { throw new Error('The bundled CPU runtime is missing. Reinstall LocalLLM to repair it.'); });
 
     this.phase = 'loading';
-    this.recentOutput = '';
-    const port = await choosePort();
-    const key = randomBytes(32).toString('hex');
-    const alias = `localllm-${randomBytes(12).toString('hex')}`;
-    const keyPath = join(this.dataPath, `${alias}.key`);
-    signal.throwIfAborted();
-    await writeFile(keyPath, key, { flag: 'wx', mode: 0o600 });
-    const child = spawn(this.executable, [
-      '--host', loopback, '--port', String(port), '--model', modelPath, '--alias', alias,
-      '--api-key-file', keyPath, '--no-webui', '--no-webui-mcp-proxy', '--n-gpu-layers', '0',
-      '--ctx-size', '2048', '--threads', '4', '--parallel', '1',
-    ], {
-      cwd: dirname(this.executable), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, TEMP: process.env.TEMP, TMP: process.env.TMP },
-    });
-    const server: RuntimeProcess = { child, endpoint: `http://${loopback}:${port}`, key, alias, modelPath,
-      exited: new Promise((resolve) => child.once('close', resolve)) };
-    this.server = server;
-    child.once('error', (error) => { server.failure = error; });
-    void server.exited.then((code) => {
-      server.failure ??= new Error(`llama.cpp exited (${code ?? 'terminated'}).`);
-      if (this.server === server) { this.server = undefined; this.phase = 'idle'; }
-    });
-    const collect = (data: Buffer) => {
-      this.recentOutput = (this.recentOutput + data.toString()).slice(-12_000)
-        .replaceAll(key, '[redacted]').replaceAll(modelPath, '[model]').replaceAll(this.dataPath, '[workspace]');
-    };
-    child.stdout?.on('data', collect);
-    child.stderr?.on('data', collect);
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
+    let keyPath: string | undefined;
+    let server: RuntimeProcess | undefined;
     try {
-      while (!server.failure) {
+      const port = await choosePort();
+      const key = randomBytes(32).toString('hex');
+      const alias = `localllm-${randomBytes(12).toString('hex')}`;
+      const candidateKey = join(this.dataPath, `${alias}.key`);
+      signal.throwIfAborted();
+      const file = await writeFile(candidateKey, key, { flag: 'wx', mode: 0o600 }).then(() => candidateKey);
+      keyPath = file;
+      signal.throwIfAborted();
+      const child = spawn(this.executable, [
+        '--host', loopback, '--port', String(port), '--model', modelPath, '--alias', alias,
+        '--api-key-file', file, '--no-webui', '--no-webui-mcp-proxy', '--n-gpu-layers', '0',
+        '--ctx-size', String(context), '--threads', String(threads), '--parallel', '1', '--reasoning-format', 'deepseek',
+      ], {
+        cwd: dirname(this.executable), windowsHide: true, stdio: 'ignore',
+        env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, TEMP: process.env.TEMP, TMP: process.env.TMP },
+      });
+      const owned: RuntimeProcess = { child, endpoint: `http://${loopback}:${port}`, key, alias, modelPath, context, threads,
+        exited: new Promise((resolve) => child.once('close', resolve)) };
+      this.server = server = owned;
+      child.on('error', () => { owned.failure = new Error('Windows could not start or signal the managed runtime.'); });
+      void owned.exited.then((code) => {
+        owned.failure ??= new Error(`The managed runtime exited (${code ?? 'terminated'}).`);
+        if (this.server === owned) { this.server = undefined; this.phase = 'idle'; }
+      });
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
+      while (!owned.failure) {
         deadline.throwIfAborted();
         const check = AbortSignal.any([deadline, AbortSignal.timeout(1500)]);
-        const health = await this.request(server, '/health', check).catch(() => undefined);
+        const health = await this.request(owned, '/health', check).catch(() => undefined);
         if (health?.ok) {
-          const models = await this.request(server, '/v1/models', check).then(async (r) => r.ok ? await r.json() : undefined).catch(() => undefined) as { data?: { id?: string }[] } | undefined;
-          if (models?.data?.some(({ id }) => id === alias) && !server.failure) {
+          const models = await this.request(owned, '/v1/models', check).then(async (r) => r.ok ? await r.json() : undefined).catch(() => undefined) as { data?: { id?: string }[] } | undefined;
+          if (models?.data?.some(({ id }) => id === alias) && !owned.failure) {
             this.phase = 'ready';
-            return server;
+            return owned;
           }
         }
         await delay(250, undefined, { signal: deadline });
       }
-      throw server.failure;
+      throw owned.failure;
     } catch (error) {
+      const reason = server?.failure?.message;
       await this.stopChild();
       if (signal.aborted) throw signal.reason;
-      console.error('Managed runtime startup failed', this.recentOutput);
-      throw new Error(`Could not load the model on the CPU. ${server.failure?.message ?? 'Startup timed out.'}`, { cause: error });
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+        throw new DOMException('The runtime timed out loading this GGUF.', 'TimeoutError');
+      }
+      throw new Error(reason ?? 'Could not prepare the managed runtime. Check that the model library and workspace are accessible.', { cause: error });
     } finally {
-      await unlink(keyPath).catch(() => undefined);
+      if (keyPath) await unlink(keyPath).catch(() => undefined);
       if (!this.server) this.phase = 'idle';
     }
   }
@@ -142,48 +143,88 @@ export class RuntimeManager {
     });
   }
 
-  async chat(modelPath: string, modelBytes: number, messages: ChatMessage[], onText: (text: string) => void, maxTokens = 384, temperature?: number): Promise<string> {
+  private async countTokens(server: RuntimeProcess, messages: ChatMessage[], signal: AbortSignal): Promise<number> {
+    const template = await this.request(server, '/apply-template', signal, { messages });
+    if (!template.ok) throw new Error(`The model could not format this conversation (HTTP ${template.status}).`);
+    const { prompt } = await template.json() as { prompt?: string };
+    if (typeof prompt !== 'string') throw new Error('The runtime did not return the formatted prompt.');
+    const tokenized = await this.request(server, '/tokenize', signal, { content: prompt, add_special: true });
+    if (!tokenized.ok) throw new Error(`The model could not count context tokens (HTTP ${tokenized.status}).`);
+    const { tokens } = await tokenized.json() as { tokens?: number[] };
+    if (!Array.isArray(tokens)) throw new Error('The runtime did not return a token count.');
+    return tokens.length;
+  }
+
+  async chat(modelPath: string, modelBytes: number, messages: ChatMessage[], onUpdate: (event: GenerationUpdate) => void,
+    settings: GenerationSettings = generationDefaults, modelContext?: number): Promise<InferenceResult> {
     if (this.operation) throw new Error('Wait for the current generation or stop it first.');
     const controller = new AbortController();
     this.operation = controller;
     let settle!: () => void;
     this.operationFinished = new Promise<void>((resolve) => { settle = resolve; });
+    let server: RuntimeProcess | undefined;
+    const requestStarted = performance.now();
+    const metrics: GenerationMetrics = { durationMs: 0 };
+    let answer = '';
+    let reasoning = '';
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const inactivity = new AbortController();
+    const watchActivity = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => inactivity.abort(new DOMException('The runtime stopped responding.', 'TimeoutError')), 180_000);
+      timer.unref();
+    };
+    const result = (reason: InferenceResult['completion']['reason'], detail?: string): InferenceResult => ({
+      answer, reasoning, completion: { reason, detail, metrics: { ...metrics, durationMs: Math.round(performance.now() - requestStarted) } },
+    });
     try {
-      const server = await this.start(modelPath, modelBytes, controller.signal);
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300_000)]);
+      const context = Math.min(settings.context, modelContext ?? settings.context);
+      onUpdate({ type: 'status', stage: 'loading' });
+      server = await this.start(modelPath, modelBytes, context, settings.threads, controller.signal);
+      const signal = AbortSignal.any([controller.signal, inactivity.signal]);
+      watchActivity();
+      onUpdate({ type: 'status', stage: 'budgeting' });
+      const system = messages[0]?.role === 'system' ? messages.slice(0, 1) : [];
+      const turns = messages.slice(system.length);
+      const maxTokens = Math.min(settings.maxTokens, context - 96);
+      let omittedTurns = 0;
+      let candidate = [...system, ...turns];
+      let inputTokens = await this.countTokens(server, candidate, signal);
+      while (inputTokens + maxTokens + 8 > context && turns.length > 1) {
+        const removed = turns[1]?.role === 'assistant' ? 2 : 1;
+        turns.splice(0, removed);
+        omittedTurns++;
+        candidate = [...system, ...turns];
+        inputTokens = await this.countTokens(server, candidate, signal);
+      }
+      const budget = Math.min(maxTokens, context - inputTokens - 8);
+      if (budget < 16) throw new Error('The prompt and profile exceed the context window. Shorten the message or increase the context size.');
+      Object.assign(metrics, { omittedTurns, inputTokens, context });
+      onUpdate({ type: 'metrics', metrics: { ...metrics } });
+      onUpdate({ type: 'status', stage: 'generating' });
+      const generationStarted = performance.now();
+      watchActivity();
       const response = await this.request(server, '/v1/chat/completions', signal, {
-        model: server.alias, messages, stream: true, max_tokens: maxTokens, temperature,
+        model: server.alias, messages: candidate, stream: true, stream_options: { include_usage: true },
+        max_tokens: budget, temperature: settings.temperature, top_p: settings.topP, top_k: settings.topK,
       });
       if (!response.ok || !response.body) throw new Error(`The model could not generate a response (HTTP ${response.status}).`);
-      let pending = '';
-      let answer = '';
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        pending += value;
-        if (pending.length > 2 ** 20) throw new Error('The runtime sent an oversized stream event.');
-        const lines = pending.split('\n');
-        pending = lines.pop() ?? '';
-        for (const line of lines) {
-          if (!line.startsWith('data:')) continue;
-          const data = line.slice(5).trim();
-          if (data === '[DONE]') return answer;
-          const parsed = JSON.parse(data) as ChatChunk;
-          if (parsed.error) throw new Error(parsed.error.message ?? 'Generation failed.');
-          const text = parsed.choices?.[0]?.delta?.content;
-          if (typeof text === 'string' && text) {
-            answer += text;
-            if (answer.length > 2 ** 18) throw new Error('The response exceeded the workspace limit.');
-            onText(text);
-          }
-        }
-      }
-      throw new Error('The inference stream ended before completion.');
+      const finish = await readChatStream(response.body, (fragment) => {
+        metrics.firstTokenMs ??= Math.round(performance.now() - generationStarted);
+        if (fragment.type === 'answer') answer += fragment.text;
+        else reasoning += fragment.text;
+        onUpdate(fragment);
+      }, watchActivity);
+      Object.assign(metrics, finish.metrics);
+      return result(finish.reason);
     } catch (error) {
-      if (controller.signal.aborted) throw controller.signal.reason;
-      throw error;
+      if (controller.signal.aborted) return result('stopped');
+      if (inactivity.signal.aborted || (error instanceof Error && error.name === 'TimeoutError')) return result('timeout', 'The runtime stopped responding.');
+      if (server?.failure) return result('failed', server.failure.message);
+      if (error instanceof TypeError) return result('failed', 'The local inference connection was interrupted.');
+      return result('failed', error instanceof Error ? error.message : 'The generation failed.');
     } finally {
+      clearTimeout(timer);
       controller.abort();
       this.operation = undefined;
       this.operationFinished = undefined;

@@ -20,5 +20,10 @@ docs/_internal/
 *.db-wal
 *.db-shm
 *.log
+*.key
+*.pem
+*.pfx
+*.p12
+*.bundle
 test-results/
 playwright-report/

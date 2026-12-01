@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
-import type { GgufMetadata, ModelInfo, Theme } from '../shared/desktop';
+import { existsSync } from 'node:fs';
+import type { GenerationCompletion, GgufMetadata, ModelInfo, Theme } from '../shared/desktop';
 import { ConversationStore, schema as conversationsSchema } from './conversations';
 import { ProfileStore, schema as profilesSchema } from './profiles';
 
@@ -24,6 +25,9 @@ const migrations = [
   conversationsSchema,
   profilesSchema,
   'ALTER TABLE models ADD COLUMN metadata TEXT;',
+  `ALTER TABLE messages ADD COLUMN reasoning TEXT;
+   ALTER TABLE messages ADD COLUMN completion TEXT;
+   CREATE TABLE inference_log (id INTEGER PRIMARY KEY, operation TEXT, timestamp TEXT NOT NULL, reason TEXT NOT NULL, metrics TEXT) STRICT;`,
 ];
 
 export class WorkspaceDatabase {
@@ -40,6 +44,10 @@ export class WorkspaceDatabase {
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
       if (!Number.isInteger(version) || version < 0 || version > migrations.length) {
         throw new Error('This workspace schema requires a different version of LocalLLM.');
+      }
+      if (path !== ':memory:' && version > 0 && version < migrations.length) {
+        const backup = `${path}.before-v${version}.backup`;
+        if (!existsSync(backup)) this.db.prepare('VACUUM INTO ?').run(backup);
       }
       for (const [index, sql] of migrations.entries()) {
         if (index < version) continue;
@@ -69,6 +77,12 @@ export class WorkspaceDatabase {
 
   setTheme(theme: Theme): void {
     this.setSetting('theme', theme);
+  }
+
+  logInference(operation: string | null, completion: GenerationCompletion): void {
+    this.db.prepare('INSERT INTO inference_log(operation, timestamp, reason, metrics) VALUES (?, ?, ?, ?)')
+      .run(operation, new Date().toISOString(), completion.reason, completion.metrics ? JSON.stringify(completion.metrics) : null);
+    this.db.exec('DELETE FROM inference_log WHERE id <= (SELECT max(id) - 200 FROM inference_log)');
   }
 
   getSetting(key: string): string | undefined {

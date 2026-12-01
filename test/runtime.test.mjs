@@ -16,12 +16,15 @@ test('official llama.cpp CPU runtime streams a real GGUF, cancels, and restarts'
   await build({ entryPoints: ['src/main/runtime.ts'], bundle: true, platform: 'node', format: 'esm', outfile: module });
   const { RuntimeManager } = await import(pathToFileURL(module));
   const runtime = new RuntimeManager(resolve('resources/llama/win32-x64/llama-server.exe'), dir);
+  const settings = { context: 4096, maxTokens: 64, threads: 4, temperature: 0.5, topP: 0.95, topK: 40 };
   try {
     const prompt = [{ role: 'user', content: 'What is the capital of France? Answer in one word.' }];
     let streamed = '';
-    const answer = await runtime.chat(model, bytes, prompt, (text) => { streamed += text; }, 20);
-    assert.equal(answer, streamed);
-    assert.ok(answer.trim().length > 0);
+    const reply = await runtime.chat(model, bytes, prompt, (update) => { if (update.type === 'answer') streamed += update.text; }, settings);
+    assert.equal(reply.answer, streamed);
+    assert.equal(reply.reasoning, '');
+    assert.ok(reply.answer.trim().length > 0);
+    assert.ok(reply.completion.metrics.inputTokens > 0);
     assert.equal((await runtime.status()).phase, 'ready');
     const serverPid = runtime.server.child.pid;
     const { stdout } = await promisify(execFile)('netstat.exe', ['-ano', '-p', 'tcp']);
@@ -30,12 +33,26 @@ test('official llama.cpp CPU runtime streams a real GGUF, cancels, and restarts'
     );
     assert.equal(listeners.length, 1);
     assert.match(listeners[0][1], /^127\.0\.0\.1:\d+$/);
-    await assert.rejects(runtime.chat(model, bytes, [{ role: 'user', content: 'Write a long story about birds.' }], () => runtime.cancel(), 512), /Generation stopped/);
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (url, options) => url.endsWith('/v1/chat/completions')
+      ? fetch(url, { ...options, body: JSON.stringify({ ...JSON.parse(options.body), ignore_eos: true }) }) : fetch(url, options);
+    try {
+      const long = await runtime.chat(model, bytes, [{ role: 'user', content: 'Write a long story about birds.' }], () => {}, { ...settings, maxTokens: 1100 });
+      assert.equal(long.completion.reason, 'length');
+      assert.equal(long.completion.metrics.outputTokens, 1100);
+      assert.ok(long.answer.length > 300);
+      const stopped = await runtime.chat(model, bytes, prompt, (update) => { if (update.type === 'answer') runtime.cancel(); }, { ...settings, maxTokens: 512 });
+      assert.equal(stopped.completion.reason, 'stopped');
+      assert.ok(stopped.answer.length > 0);
+      const killed = await runtime.chat(model, bytes, prompt, (update) => { if (update.type === 'answer') runtime.server.child.kill(); }, { ...settings, maxTokens: 512 });
+      assert.equal(killed.completion.reason, 'failed');
+      assert.ok(killed.answer.length > 0);
+      console.log(`Real runtime produced ${long.completion.metrics.outputTokens} tokens and reported length; stop and child exit retained partial output.`);
+    } finally { globalThis.fetch = fetch; }
     await runtime.stop();
     assert.throws(() => process.kill(serverPid, 0), { code: 'ESRCH' });
     assert.equal((await runtime.status()).phase, 'idle');
-    assert.ok((await runtime.chat(model, bytes, prompt, () => {}, 20)).trim().length > 0);
-    console.log(`SmolLM2 (${bytes} bytes), answer=${JSON.stringify(answer)}`);
+    assert.ok((await runtime.chat(model, bytes, prompt, () => {}, settings)).answer.trim().length > 0);
   } finally {
     await runtime.stop();
   }

@@ -11,13 +11,17 @@ const desktop: DesktopApi = {
   importModel: (source) => ipcRenderer.invoke(channels.importModel, source),
   removeModel: (id) => ipcRenderer.invoke(channels.removeModel, id),
   finishSetup: (id) => ipcRenderer.invoke(channels.finishSetup, id),
-  generate: (id, messages, saveTo, profileId) => ipcRenderer.invoke(channels.generate, id, messages, saveTo, profileId),
-  cancel: () => ipcRenderer.invoke(channels.cancel),
+  generate: (id, messages, saveTo, profileId, operationId) => ipcRenderer.invoke(channels.generate, id, messages, saveTo, profileId, operationId),
+  cancel: (operationId) => ipcRenderer.invoke(channels.cancel, operationId),
   onDelta: (listener) => {
-    const receive = (_event: Electron.IpcRendererEvent, chunk: string) => listener(chunk);
+    const receive = (_event: Electron.IpcRendererEvent, update: Parameters<typeof listener>[0]) => listener(update);
     ipcRenderer.on(channels.delta, receive);
     return () => { ipcRenderer.off(channels.delta, receive); };
   },
+  generationSettings: () => ipcRenderer.invoke(channels.generationSettings),
+  saveGenerationSettings: (settings) => ipcRenderer.invoke(channels.saveGenerationSettings, settings),
+  openLink: (url) => ipcRenderer.invoke(channels.openLink, url),
+  copyText: (text) => ipcRenderer.invoke(channels.copyText, text),
   downloadStarter: () => ipcRenderer.invoke(channels.download),
   cancelDownload: () => ipcRenderer.invoke(channels.cancelDownload),
   onDownloadProgress: (listener) => {

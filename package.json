@@ -1,19 +1,22 @@
 {
   "name": "localllm",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "A private Windows desktop workspace for local AI models",
+  "description": "A Windows desktop workspace for local AI models",
   "author": "LocalLLM contributors",
   "main": "dist/main.cjs",
   "type": "module",
-  "engines": { "node": ">=22.12.0" },
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "build": "vite build && node scripts/build-desktop.mjs",
     "typecheck": "tsc --noEmit",
     "start": "electron .",
     "dev": "npm run build && npm start",
     "package:win": "npm run build && electron-builder --win nsis --x64 --publish never",
-    "test": "node --test test/database.test.mjs",
+    "test": "node --test test/database.test.mjs test/chat-stream.test.mjs",
+    "test:runtime": "node --test test/runtime.test.mjs",
     "test:desktop": "node --test test/desktop.test.mjs"
   },
   "devDependencies": {
@@ -28,6 +31,9 @@
     "lucide-react": "^0.577.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1",
     "tailwindcss": "^4.2.0",
     "typescript": "^5.9.3",
     "vite": "8.4.0"

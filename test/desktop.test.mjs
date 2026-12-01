@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rename, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -30,6 +30,9 @@ test('Windows executable loads the sandboxed workspace and persists SQLite setti
     await page.getByRole('button', { name: 'Settings' }).click();
     await page.getByLabel('Appearance').selectOption('light');
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    await page.getByRole('spinbutton', { name: 'Maximum output tokens' }).fill('1200');
+    await page.getByRole('button', { name: 'Save generation settings' }).click();
+    await page.getByText('Generation settings saved.', { exact: true }).waitFor();
     console.log(`packaged runtime Electron ${status.electron}, Node ${status.node}, SQLite ${status.sqlite}, ${status.os}`);
   } finally {
     await app.close();
@@ -42,6 +45,7 @@ test('Windows executable loads the sandboxed workspace and persists SQLite setti
     const page = await app.firstWindow();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
     assert.equal((await page.evaluate(() => window.localLLM.status())).theme, 'light');
+    assert.equal((await page.evaluate(() => window.localLLM.generationSettings())).maxTokens, 1200);
   } finally {
     await app.close();
   }
@@ -118,7 +122,7 @@ test('installed workspace tests inference, streams through the renderer, and pre
     });
     await page.evaluate(() => {
       window.testChunks = [];
-      window.localLLM.onDelta((chunk) => window.testChunks.push(chunk));
+      window.localLLM.onDelta((update) => { if (update.type === 'answer') window.testChunks.push(update.text); });
     });
     await page.getByRole('textbox', { name: 'Message' }).fill('Write a short greeting.');
     await page.getByRole('button', { name: 'Send' }).click();
@@ -130,11 +134,18 @@ test('installed workspace tests inference, streams through the renderer, and pre
     assert.deepEqual(actualPayload.messages[0], { role: 'system', content: profileBeforeExport.instructions });
     assert.equal(actualPayload.temperature, 0.25);
     await page.evaluate(() => {
-      const unsubscribe = window.localLLM.onDelta(() => { unsubscribe(); void window.localLLM.cancel(); });
+      const unsubscribe = window.localLLM.onDelta((update) => {
+        if (update.type !== 'answer') return;
+        unsubscribe(); void window.localLLM.cancel(update.operationId);
+      });
     });
     await page.getByRole('textbox', { name: 'Message' }).fill('Write a detailed story about a cat living in a busy city.');
     await page.getByRole('button', { name: 'Send' }).click();
-    await page.getByRole('alert').getByText('Generation stopped.', { exact: true }).waitFor();
+    await page.getByRole('status').getByText('Stopped', { exact: true }).waitFor();
+    const [chat] = await page.evaluate(() => window.localLLM.chats(''));
+    const history = await page.evaluate((id) => window.localLLM.chat(id), chat.id);
+    assert.equal(history.messages.at(-1).generation.reason, 'stopped');
+    assert.ok(history.messages.at(-1).content.length > 0);
   } finally { await app.close(); }
 
   app = await launch();
@@ -147,13 +158,13 @@ test('installed workspace tests inference, streams through the renderer, and pre
     await page.getByRole('button', { name: 'Write a short greeting.', exact: true }).click();
     await page.getByRole('region', { name: 'Conversation' }).getByText('Write a short greeting.', { exact: true }).waitFor();
     const saved = await page.evaluate(() => window.localLLM.chats(''));
-    assert.equal((await page.evaluate((id) => window.localLLM.chat(id), saved[0].id)).messages.length, 2);
+    assert.equal((await page.evaluate((id) => window.localLLM.chat(id), saved[0].id)).messages.length, 4);
     assert.equal(await page.getByRole('combobox', { name: 'AI profile' }).inputValue(), saved[0].profileId);
     await page.getByRole('textbox', { name: 'Message' }).fill('Say hello in one sentence.');
     await page.getByRole('button', { name: 'Send' }).click();
     await page.getByRole('button', { name: 'Send' }).waitFor();
     assert.match(await page.getByRole('region', { name: 'Conversation' }).textContent(), /Local model/);
-    assert.equal((await page.evaluate((id) => window.localLLM.chat(id), saved[0].id)).messages.length, 4);
+    assert.equal((await page.evaluate((id) => window.localLLM.chat(id), saved[0].id)).messages.length, 6);
     await page.getByRole('button', { name: 'Rename' }).click();
     await page.getByRole('textbox', { name: 'Chat title' }).fill('Greeting practice');
     await page.getByRole('button', { name: 'Save title' }).click();
@@ -165,6 +176,46 @@ test('installed workspace tests inference, streams through the renderer, and pre
     await page.getByRole('button', { name: 'Send' }).click();
     await page.getByRole('button', { name: 'Send' }).waitFor();
     assert.equal((await page.evaluate(() => window.localLLM.chats('temporary greeting'))).length, 0);
+    await app.evaluate(() => {
+      const passthrough = globalThis.fetch;
+      globalThis.fetch = (url, options) => url.endsWith('/v1/chat/completions')
+        ? passthrough(url, { ...options, body: JSON.stringify({ ...JSON.parse(options.body), ignore_eos: true }) }) : passthrough(url, options);
+    });
+    await page.evaluate(async () => window.localLLM.saveGenerationSettings({ ...await window.localLLM.generationSettings(), maxTokens: 16 }));
+    await page.getByRole('textbox', { name: 'Message' }).fill('List many different birds.');
+    await page.getByRole('textbox', { name: 'Message' }).press('Enter');
+    await page.getByText('Output limit reached', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Continue', exact: true }).isVisible(), true);
+    assert.equal(await page.getByText('Thinking', { exact: true }).count(), 0);
+
+    const fixture = '# Rendered heading\n\n**Bold** and *italic*\n\n| Model | Value |\n| --- | --- |\n| Local | 1 |\n\n```js\nconst test = 7;\n```\n\n[Safe](https://example.com) [Unsafe](javascript:alert%281%29)\n\n<script>window.injection = true</script>\n\n![no fetch](https://example.com/image.png)';
+    await app.evaluate(({ app }, body) => {
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+      const path = process.getBuiltinModule('node:path');
+      const db = new DatabaseSync(path.join(app.getPath('userData'), 'workspace.sqlite'));
+      try { db.prepare("UPDATE messages SET content=? WHERE conversationId=(SELECT id FROM conversations WHERE title='Greeting practice') AND ordinal=2").run(body); }
+      finally { db.close(); }
+    }, fixture);
+    await page.getByRole('button', { name: /Greeting practice/ }).click();
+    await page.getByRole('heading', { name: 'Rendered heading' }).waitFor();
+    assert.equal(await page.getByRole('table').count(), 1);
+    assert.equal(await page.locator('.hljs-keyword').textContent(), 'const');
+    assert.equal(await page.getByRole('link', { name: 'Unsafe' }).count(), 0);
+    assert.equal(await page.locator('.markdown img').count(), 0);
+    assert.equal(await page.evaluate(() => typeof window.injection), 'undefined');
+    await assert.rejects(page.evaluate(() => window.localLLM.openLink('file:///C:/Windows/')), /valid HTTPS/);
+    await page.getByRole('button', { name: 'Copy code', exact: true }).click();
+    assert.match(await app.evaluate(({ clipboard }) => clipboard.readText()), /const test = 7;/);
+    await page.getByRole('button', { name: 'Hide history' }).click();
+    await page.getByRole('button', { name: 'Show history' }).click();
+    if (process.env.LOCALLLM_SCREENSHOTS === '1') {
+      const target = resolve('.cache/review-screenshots');
+      await mkdir(target, { recursive: true });
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 700));
+      await page.screenshot({ path: join(target, 'chat-dark.png') });
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+      await page.screenshot({ path: join(target, 'chat-light.png') });
+    }
     await page.getByRole('button', { name: 'Models' }).click();
     await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
     await page.getByRole('button', { name: `Remove ${copy.name}` }).click();
@@ -176,6 +227,46 @@ test('installed workspace tests inference, streams through the renderer, and pre
     await page.getByRole('button', { name: `Remove ${copy.name}` }).click();
     await page.getByText('Removed the model registration.').waitFor();
     assert.equal((await stat(modelPath)).size, copy.bytes);
+  } finally { await app.close(); }
+});
+
+const reasoningModel = process.env.LOCALLLM_TEST_REASONING;
+test('packaged Qwen chat shows genuine reasoning separately and restores it', { skip: !reasoningModel, timeout: 90_000 }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'localllm-reasoning-'));
+  const storage = await mkdtemp(join(tmpdir(), 'localllm-reasoning-storage-'));
+  const executablePath = resolve(process.env.LOCALLLM_EXE ?? 'release/win-unpacked/LocalLLM.exe');
+  const launch = () => _electron.launch({ executablePath, args: [`--user-data-dir=${profile}`], timeout: 10_000 });
+  let app = await launch();
+  try {
+    const page = await app.firstWindow();
+    const choose = (path) => app.evaluate(({ dialog }, value) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [value] });
+    }, path);
+    await choose(storage);
+    await page.getByRole('button', { name: 'Choose folder' }).click();
+    await page.getByRole('button', { name: 'Confirm folder' }).click();
+    await page.getByRole('button', { name: 'Folder confirmed' }).waitFor();
+    await choose(reasoningModel);
+    await page.getByRole('button', { name: 'Reference original GGUF' }).click();
+    await page.getByRole('button', { name: 'Finish without model' }).click();
+    await page.getByRole('textbox', { name: 'Message' }).fill('What is seven times eight?');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await page.getByRole('button', { name: 'Send' }).waitFor();
+    const [saved] = await page.evaluate(() => window.localLLM.chats(''));
+    const result = (await page.evaluate((id) => window.localLLM.chat(id), saved.id)).messages.at(-1);
+    assert.ok(result.reasoning?.trim());
+    assert.ok(result.content.trim());
+    assert.doesNotMatch(result.content, /<\/?think>/i);
+    console.log(`Real Qwen3 result: reasoning chars=${result.reasoning.length}, answer chars=${result.content.length}, reason=${result.generation.reason}`);
+  } finally { await app.close(); }
+  app = await launch();
+  try {
+    const page = await app.firstWindow();
+    await page.getByRole('button', { name: 'What is seven times eight?', exact: true }).click();
+    await page.locator('details.reasoning summary').getByText('Thinking', { exact: true }).waitFor();
+    assert.equal(await page.locator('details.reasoning').evaluate((element) => element.open), false);
+    await page.locator('details.reasoning summary').click();
+    assert.equal(await page.locator('details.reasoning').evaluate((element) => element.open), true);
   } finally { await app.close(); }
 });
 

@@ -1,0 +1,44 @@
+import { useEffect, useState } from 'react';
+import { generationDefaults } from '../../../shared/desktop';
+import type { GenerationSettings } from '../../../shared/desktop';
+
+const fields = [
+  { key: 'context', title: 'Context window', min: 512, max: 16384, step: 1 },
+  { key: 'maxTokens', title: 'Maximum output tokens', min: 16, max: 8192, step: 1 },
+  { key: 'temperature', title: 'Temperature', min: 0, max: 2, step: 0.01 },
+  { key: 'topP', title: 'Top P', min: 0.01, max: 1, step: 0.01 },
+  { key: 'topK', title: 'Top K', min: 0, max: 200, step: 1 },
+  { key: 'threads', title: 'CPU threads', min: 1, max: 64, step: 1 },
+] as const;
+
+export function GenerationPanel({ cores }: { cores: number }) {
+  const [settings, setSettings] = useState<GenerationSettings>();
+  const [state, setState] = useState<{ text: string; error?: boolean }>();
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { void window.localLLM.generationSettings().then(setSettings, (error: Error) => setState({ text: error.message, error: true })); }, []);
+
+  function save(value: GenerationSettings, message: string) {
+    setSaving(true);
+    void window.localLLM.saveGenerationSettings(value).then((saved) => {
+      setSettings(saved);
+      setState({ text: message });
+    }, (error: Error) => {
+      setState({ text: error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''), error: true });
+    }).finally(() => setSaving(false));
+  }
+
+  return <section className="panel settings-panel" aria-labelledby="generation-heading">
+    <h2 id="generation-heading">Generation defaults</h2>
+    <p className="muted">Context and CPU thread changes reload the runtime on your next request. An active profile can override temperature.</p>
+    {settings && <form onSubmit={(event) => { event.preventDefault(); save(settings, 'Generation settings saved.'); }}>
+      <div className="settings-fields">{fields.map(({ key, title, min, max, step }) => <label key={key}>{title}
+        <input type="number" required value={Number.isFinite(settings[key]) ? settings[key] : ''} min={min}
+          max={key === 'threads' ? Math.min(max, cores) : key === 'maxTokens' ? Math.min(max, settings.context - 128) : max} step={step}
+          onChange={(event) => setSettings({ ...settings, [key]: event.target.valueAsNumber })} />
+      </label>)}</div>
+      <div className="actions"><button type="submit" className="primary" disabled={saving}>Save generation settings</button>
+        <button type="button" className="secondary" disabled={saving} onClick={() => save({ ...generationDefaults, threads: Math.min(cores, generationDefaults.threads) }, 'Generation defaults restored.')}>Restore defaults</button></div>
+    </form>}
+    {state && <p role={state.error ? 'alert' : 'status'} className={state.error ? 'notice' : 'muted'}>{state.text}</p>}
+  </section>;
+}

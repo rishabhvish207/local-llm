@@ -12,6 +12,10 @@ export const channels = {
   generate: 'workspace:generate',
   cancel: 'workspace:cancel',
   delta: 'workspace:chat-delta',
+  generationSettings: 'workspace:generation-settings',
+  saveGenerationSettings: 'workspace:save-generation-settings',
+  openLink: 'workspace:open-link',
+  copyText: 'workspace:copy-text',
   download: 'workspace:download-starter',
   cancelDownload: 'workspace:cancel-download',
   downloadProgress: 'workspace:download-progress',
@@ -59,7 +63,47 @@ export interface RuntimeStatus {
 export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
+  reasoning?: string;
+  generation?: GenerationCompletion;
 }
+
+export interface GenerationSettings {
+  context: number;
+  maxTokens: number;
+  threads: number;
+  temperature: number;
+  topP: number;
+  topK: number;
+}
+
+export const generationDefaults: GenerationSettings = {
+  context: 4096, maxTokens: 1536, threads: 4, temperature: 0.7, topP: 0.95, topK: 40,
+};
+
+export interface GenerationMetrics {
+  durationMs: number;
+  firstTokenMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  promptTokensPerSecond?: number;
+  generationTokensPerSecond?: number;
+  omittedTurns?: number;
+  context?: number;
+}
+
+export interface GenerationCompletion {
+  reason: 'finished' | 'length' | 'stopped' | 'failed' | 'timeout' | 'interrupted';
+  detail?: string;
+  metrics?: GenerationMetrics;
+}
+
+export type GenerationUpdate =
+  | { type: 'answer' | 'reasoning'; text: string }
+  | { type: 'status'; stage: 'loading' | 'budgeting' | 'generating' }
+  | { type: 'metrics'; metrics: GenerationMetrics };
+export type GenerationEvent = GenerationUpdate & { operationId: string };
+
+export interface InferenceResult { answer: string; reasoning: string; completion: GenerationCompletion }
 
 export interface ConversationSummary {
   id: string;
@@ -71,7 +115,7 @@ export interface ConversationSummary {
 }
 
 export interface Conversation extends ConversationSummary { messages: ChatMessage[] }
-export interface GenerationResult { answer: string; conversation?: ConversationSummary }
+export interface GenerationResult extends InferenceResult { conversation?: ConversationSummary }
 
 export interface ProfileInput {
   name: string;
@@ -157,9 +201,13 @@ export interface DesktopApi {
   importModel(source: ModelInfo['source']): Promise<ModelInfo | undefined>;
   removeModel(id: string): Promise<number | undefined>;
   finishSetup(modelId?: string): Promise<void>;
-  generate(modelId: string, messages: ChatMessage[], saveTo: string | null, profileId: string | null): Promise<GenerationResult>;
-  cancel(): Promise<void>;
-  onDelta(listener: (chunk: string) => void): () => void;
+  generate(modelId: string, messages: ChatMessage[], saveTo: string | null, profileId: string | null, operationId: string): Promise<GenerationResult>;
+  cancel(operationId?: string): Promise<void>;
+  onDelta(listener: (event: GenerationEvent) => void): () => void;
+  generationSettings(): Promise<GenerationSettings>;
+  saveGenerationSettings(settings: GenerationSettings): Promise<GenerationSettings>;
+  openLink(url: string): Promise<void>;
+  copyText(text: string): Promise<void>;
   downloadStarter(): Promise<ModelInfo>;
   cancelDownload(): Promise<void>;
   onDownloadProgress(listener: (progress: DownloadProgress) => void): () => void;
