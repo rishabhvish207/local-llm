@@ -1,11 +1,23 @@
 import { DatabaseSync } from 'node:sqlite';
-import type { Theme } from '../shared/desktop';
+import type { ModelInfo, Theme } from '../shared/desktop';
+
+export type ModelRecord = Omit<ModelInfo, 'available'>;
 
 const migrations = [
   `CREATE TABLE settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   ) STRICT;`,
+  `CREATE TABLE models (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    bytes INTEGER NOT NULL CHECK (bytes > 0),
+    source TEXT NOT NULL CHECK (source IN ('copy', 'reference')),
+    path TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    addedAt TEXT NOT NULL,
+    ggufVersion INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX models_added_at ON models(addedAt);`,
 ];
 
 export class WorkspaceDatabase {
@@ -41,13 +53,34 @@ export class WorkspaceDatabase {
   }
 
   getTheme(): Theme {
-    const theme = this.db.prepare("SELECT value FROM settings WHERE key='theme'").get()?.value;
+    const theme = this.getSetting('theme');
     return theme === 'light' || theme === 'system' ? theme : 'dark';
   }
 
   setTheme(theme: Theme): void {
-    this.db.prepare(`INSERT INTO settings(key, value) VALUES ('theme', ?)
-      ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(theme);
+    this.setSetting('theme', theme);
+  }
+
+  getSetting(key: string): string | undefined {
+    return this.db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value as string | undefined;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.db.prepare(`INSERT INTO settings(key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(key, value);
+  }
+
+  listModels(): ModelRecord[] {
+    return this.db.prepare('SELECT * FROM models ORDER BY addedAt DESC').all() as unknown as ModelRecord[];
+  }
+
+  addModel(model: ModelRecord): void {
+    this.db.prepare('INSERT INTO models VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      model.id, model.name, model.bytes, model.source, model.path, model.addedAt, model.ggufVersion);
+  }
+
+  deleteModel(id: string): void {
+    this.db.prepare('DELETE FROM models WHERE id=?').run(id);
   }
 
   close(): void {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -8,7 +8,7 @@ import { _electron } from 'playwright';
 test('Windows executable loads the sandboxed workspace and persists SQLite settings across restart', { timeout: 45_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), 'localllm-desktop-'));
   const executablePath = resolve(process.env.LOCALLLM_EXE ?? 'release/win-unpacked/LocalLLM.exe');
-  const launch = () => _electron.launch({ executablePath, args: [`--user-data-dir=${profile}`] });
+  const launch = () => _electron.launch({ executablePath, args: [`--user-data-dir=${profile}`], timeout: 10_000 });
   let app = await launch();
   try {
     const page = await app.firstWindow();
@@ -19,7 +19,7 @@ test('Windows executable loads the sandboxed workspace and persists SQLite setti
     assert.ok(status.dataFreeBytes > 0);
     assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
     assert.equal(await page.evaluate(() => typeof window.process), 'undefined');
-    assert.deepEqual(await page.evaluate(() => Object.keys(window.localLLM).sort()), ['setTheme', 'status']);
+    assert.equal(await page.evaluate(() => 'invoke' in window.localLLM || 'ipcRenderer' in window.localLLM), false);
     const windowOptions = await app.evaluate(({ BrowserWindow }) => {
       const webPreferences = BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences();
       return [webPreferences.sandbox, webPreferences.contextIsolation, webPreferences.nodeIntegration];
@@ -45,4 +45,77 @@ test('Windows executable loads the sandboxed workspace and persists SQLite setti
   } finally {
     await app.close();
   }
+});
+
+const modelPath = process.env.LOCALLLM_TEST_MODEL;
+test('installed workspace tests inference, streams through the renderer, and preserves model ownership', { skip: !modelPath, timeout: 60_000 }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'localllm-setup-'));
+  const diskParent = await mkdtemp(join(tmpdir(), 'localllm-models-'));
+  const executablePath = resolve(process.env.LOCALLLM_EXE ?? 'release/win-unpacked/LocalLLM.exe');
+  const launch = () => _electron.launch({ executablePath, args: [`--user-data-dir=${profile}`], timeout: 10_000 });
+  const selectInNativeDialog = (app, path) => app.evaluate(({ dialog }, file) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+  }, path);
+  let app = await launch();
+  let copy;
+  try {
+    const page = await app.firstWindow();
+    await page.getByText('Runtime ready · model needed').waitFor();
+    await assert.rejects(stat(join(diskParent, 'LocalLLM Models')), { code: 'ENOENT' });
+    assert.ok((await page.evaluate(() => window.localLLM.setup())).disks.some((disk) => disk.freeBytes > 0));
+    await selectInNativeDialog(app, diskParent);
+    await page.getByRole('button', { name: 'Choose folder' }).click();
+    await page.getByRole('button', { name: 'Confirm folder' }).click();
+    await page.getByRole('button', { name: 'Folder confirmed' }).waitFor();
+    await selectInNativeDialog(app, resolve(modelPath));
+    await page.getByRole('button', { name: 'Copy GGUF into library' }).click();
+    await page.getByRole('button', { name: 'Run inference test' }).click();
+    await page.getByRole('heading', { name: 'Local chat' }).waitFor();
+    const setup = await page.evaluate(() => window.localLLM.setup());
+    copy = setup.models.find((entry) => entry.id === setup.verifiedModel);
+    assert.equal(copy.source, 'copy');
+    assert.equal(copy.ggufVersion, 3);
+    assert.equal(copy.bytes, (await stat(modelPath)).size);
+    assert.equal((await stat(copy.path)).size, copy.bytes);
+    assert.equal(setup.runtime.phase, 'ready');
+    await page.evaluate(() => {
+      window.testChunks = [];
+      window.localLLM.onDelta((chunk) => window.testChunks.push(chunk));
+    });
+    await page.getByRole('textbox', { name: 'Message' }).fill('Write a short greeting.');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await page.getByRole('button', { name: 'Send' }).waitFor();
+    assert.ok((await page.evaluate(() => window.testChunks.join(''))).trim());
+    assert.match(await page.getByRole('region', { name: 'Conversation' }).textContent(), /Local model/);
+    await page.evaluate(() => {
+      const unsubscribe = window.localLLM.onDelta(() => { unsubscribe(); void window.localLLM.cancel(); });
+    });
+    await page.getByRole('textbox', { name: 'Message' }).fill('Write a detailed story about a cat living in a busy city.');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await page.getByRole('alert').getByText('Generation stopped.', { exact: true }).waitFor();
+  } finally { await app.close(); }
+
+  app = await launch();
+  try {
+    const page = await app.firstWindow();
+    await page.getByRole('heading', { name: 'Local chat' }).waitFor();
+    const reopened = await page.evaluate(() => window.localLLM.setup());
+    assert.equal(reopened.verifiedModel, copy.id);
+    assert.equal(reopened.runtime.phase, 'idle');
+    await page.getByRole('textbox', { name: 'Message' }).fill('Say hello in one sentence.');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await page.getByRole('button', { name: 'Send' }).waitFor();
+    assert.match(await page.getByRole('region', { name: 'Conversation' }).textContent(), /Local model/);
+    await page.getByRole('button', { name: 'Models' }).click();
+    await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
+    await page.getByRole('button', { name: `Remove ${copy.name}` }).click();
+    await page.getByText('Removed a 100.6 MiB model file.').waitFor();
+    await assert.rejects(stat(copy.path), { code: 'ENOENT' });
+    await selectInNativeDialog(app, resolve(modelPath));
+    await page.getByRole('button', { name: 'Reference original GGUF' }).click();
+    await page.getByText(/External reference ·/).waitFor();
+    await page.getByRole('button', { name: `Remove ${copy.name}` }).click();
+    await page.getByText('Removed the model registration.').waitFor();
+    assert.equal((await stat(modelPath)).size, copy.bytes);
+  } finally { await app.close(); }
 });

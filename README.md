@@ -2,7 +2,9 @@
 
 LocalLLM is a Windows desktop application for running local AI models. The project is in active development.
 
-The Windows package uses a sandboxed Electron renderer, stores workspace settings in SQLite, and includes the llama.cpp CPU runtime. The current package is unsigned. Windows may identify its publisher as unknown or display a SmartScreen warning.
+The Windows package includes the llama.cpp CPU runtime. First-run setup measures free space, lets you choose a model library, and tests an imported GGUF with real inference. The model library can keep a managed copy or reference the original file. Local chat streams replies and supports cancellation. Settings and the model inventory persist in SQLite. Chat messages currently live in memory for the session.
+
+The current package is unsigned. Windows may identify its publisher as unknown or display a SmartScreen warning.
 
 ## Build on Windows x64
 
@@ -16,6 +18,11 @@ npm run package:win
 npm run test:desktop
 ```
 
-The per-user NSIS installer and unpacked test executable are written to `release/`. Model weights are distributed separately. The optional development model download is about 105 MB.
+The per-user NSIS installer and unpacked test executable are written to `release/`. To start chatting, import an existing compatible GGUF. For the installed-app inference test, download the optional 105 MB development model and run the per-user installer test:
+
+```powershell
+powershell.exe -NoProfile -File scripts/fetch-test-model.ps1
+powershell.exe -NoProfile -File scripts/test-installed.ps1 -WithModel
+```
 
 See [third-party notices](docs/THIRD_PARTY_NOTICES.md) for details about the bundled runtime.
