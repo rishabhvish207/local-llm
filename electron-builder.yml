@@ -1,0 +1,29 @@
+appId: io.github.rishabhvish207.localllm
+productName: LocalLLM
+executableName: LocalLLM
+directories:
+  output: release
+files:
+  - dist/**
+  - package.json
+asar: true
+extraResources:
+  - from: resources/llama/win32-x64
+    to: llama/win32-x64
+    filter:
+      - llama-server.exe
+      - 'ggml*.dll'
+      - libomp.dll
+      - llama.dll
+      - llama-common.dll
+      - llama-server-impl.dll
+      - mtmd.dll
+      - LICENSE-LLVM-OpenMP
+      - '*.txt'
+win:
+  target: nsis
+nsis:
+  oneClick: true
+  perMachine: false
+  deleteAppDataOnUninstall: false
+  artifactName: LocalLLM-${version}-Windows-${arch}-Setup.${ext}

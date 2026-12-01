@@ -1,0 +1,5 @@
+# Third-party notices
+
+- The [llama.cpp Windows CPU build](https://github.com/ggml-org/llama.cpp/releases/tag/b12900) is distributed under the MIT license. The archive includes LLVM OpenMP. Both license texts are included alongside `llama-server.exe` in the installer resources.
+- Electron and Chromium include their licenses in the packaged application directory.
+- The optional test model is [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct), distributed under Apache 2.0. The pinned test file is the [GGUF conversion by bartowski](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF). The installer leaves model downloads to the user.
