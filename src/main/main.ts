@@ -21,6 +21,7 @@ let window: BrowserWindow | undefined;
 let database: WorkspaceDatabase | undefined;
 let runtime: RuntimeManager | undefined;
 let activeTask: Promise<unknown> | undefined;
+let activeDownload: AbortController | undefined;
 let closing = false;
 
 function exclusive<T>(action: () => Promise<T>): Promise<T> {
@@ -90,6 +91,18 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
       filters: [{ name: 'GGUF models', extensions: ['gguf'] }] });
     return result.canceled || !result.filePaths[0] ? undefined : library.import(result.filePaths[0], source);
   }));
+  register(channels.download, 0, ({ sender }) => exclusive(async () => {
+    const controller = new AbortController();
+    activeDownload = controller;
+    try {
+      return await library.installStarter(controller.signal, (progress) => {
+        if (!sender.isDestroyed()) sender.send(channels.downloadProgress, progress);
+      });
+    } finally {
+      activeDownload = undefined;
+    }
+  }));
+  register(channels.cancelDownload, 0, () => activeDownload?.abort(new Error('Download stopped. Select Download starter model to retry.')));
   register(channels.removeModel, 1, (_event, [id]) => exclusive(async () => {
     const model = db.listModels().find((entry) => entry.id === modelId(id));
     if (!model) throw new Error('The model is no longer registered.');
@@ -106,6 +119,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     if (!storage?.space) throw new Error('Confirm a usable model library to finish setup.');
     if (id === undefined) { db.setSetting('completedSetup', 'limited'); return; }
     const model = await library.get(modelId(id));
+    if (closing) throw new Error('LocalLLM is closing.');
     const reply = await engine.chat(model.path, model.bytes, [{ role: 'user', content: 'Write a short greeting.' }], () => {}, 32);
     if (!reply.trim()) throw new Error('The runtime loaded the model but its test reply was empty. Try again or choose another model.');
     db.setSetting('completedSetup', model.id);
@@ -113,6 +127,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
   register(channels.generate, 2, (event, [id, history]) => exclusive(async () => {
     const messages = chatMessages(history);
     const model = await library.get(modelId(id));
+    if (closing) throw new Error('LocalLLM is closing.');
     const sender = event.sender;
     let pending = '';
     let next = 0;
@@ -206,6 +221,7 @@ if (app.requestSingleInstanceLock()) {
   app.on('before-quit', (event) => {
     if (closing) return;
     closing = true;
+    activeDownload?.abort(new Error('LocalLLM is closing.'));
     if (!runtime) return;
     event.preventDefault();
     void runtime.stop().then(() => activeTask?.catch(() => undefined)).finally(() => app.quit());

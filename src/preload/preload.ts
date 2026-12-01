@@ -18,6 +18,13 @@ const desktop: DesktopApi = {
     ipcRenderer.on(channels.delta, receive);
     return () => { ipcRenderer.off(channels.delta, receive); };
   },
+  downloadStarter: () => ipcRenderer.invoke(channels.download),
+  cancelDownload: () => ipcRenderer.invoke(channels.cancelDownload),
+  onDownloadProgress: (listener) => {
+    const receive = (_event: Electron.IpcRendererEvent, progress: Parameters<typeof listener>[0]) => listener(progress);
+    ipcRenderer.on(channels.downloadProgress, receive);
+    return () => { ipcRenderer.off(channels.downloadProgress, receive); };
+  },
 };
 
 contextBridge.exposeInMainWorld('localLLM', desktop);

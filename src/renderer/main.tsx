@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Aperture, ArrowLeft, Cpu, Database, Folder, HardDrive, MessageSquare, Send, Settings2, ShieldCheck, Square } from 'lucide-react';
-import type { ChatMessage, DesktopApi, DesktopStatus, DiskSpace, SetupStatus, Theme } from '../shared/desktop';
+import { starterModel } from '../shared/desktop';
+import type { ChatMessage, DesktopApi, DesktopStatus, DiskSpace, DownloadProgress, SetupStatus, Theme } from '../shared/desktop';
 import './styles.css';
 
 declare global {
@@ -24,6 +25,7 @@ function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [delta, setDelta] = useState('');
   const [draft, setDraft] = useState('');
+  const [progress, setProgress] = useState<DownloadProgress>();
   const modelId = setup?.models.some((model) => model.id === selected && model.available) ? selected
     : (setup?.verifiedModel ?? setup?.models.find((model) => model.available)?.id ?? '');
 
@@ -33,7 +35,9 @@ function App() {
       setSetup(initial);
       setView(initial.completed ? 'chat' : 'setup');
     }).catch((reason: Error) => setError(reason.message));
-    return window.localLLM.onDelta((chunk) => setDelta((current) => current + chunk));
+    const offMessage = window.localLLM.onDelta((chunk) => setDelta((current) => current + chunk));
+    const offDownload = window.localLLM.onDownloadProgress(setProgress);
+    return () => { offMessage(); offDownload(); };
   }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = status?.theme ?? 'dark';
@@ -102,6 +106,14 @@ function App() {
     await window.localLLM.finishSetup(model); await refresh(); navigate('chat');
   }); }
 
+  function downloadStarter() { return run('Downloading starter model', async () => {
+    setProgress(undefined);
+    const model = await window.localLLM.downloadStarter();
+    setSelected(model.id);
+    await refresh();
+    setNotice('Starter model installed and SHA-256 verified.');
+  }); }
+
   return <div className="shell">
     <header className="topbar">
       <div className="brand"><span className="brand-icon"><Aperture size={19} aria-hidden /></span>LocalLLM</div>
@@ -119,6 +131,7 @@ function App() {
       {error && <p role="alert" className="notice">{error}</p>}
       {notice && <p role="status" className="notice success">{notice}</p>}
       {busy && <div className="operation" role="status">{busy}…{busy === 'Testing local inference' && <button className="secondary" onClick={() => void window.localLLM.cancel()}>Stop test</button>}</div>}
+      {busy === 'Downloading starter model' && <DownloadStatus progress={progress} />}
       {view === 'setup' ? <>
         <div className="intro">
           <p className="eyebrow"><ShieldCheck size={15} aria-hidden /> Local workspace</p>
@@ -146,6 +159,7 @@ function App() {
               <button className="secondary" disabled={!!busy || !setup.library?.space} onClick={() => void importModel('copy')}>Copy GGUF into library</button>
               <button className="secondary" disabled={!!busy || !setup.library?.space} onClick={() => void importModel('reference')}>Reference original GGUF</button>
             </div>
+            {!setup.models.some((model) => model.name === starterModel.name) && <StarterDownload disabled={!!busy || !setup.library?.space} onDownload={downloadStarter} />}
             <div className="actions">
               <button className="primary" disabled={!!busy || !modelId || !setup.runtime.available} onClick={() => void finish(modelId)}>Run inference test</button>
               <button className="quiet" disabled={!!busy || !setup.library?.space} onClick={() => void finish()}>Finish without model</button>
@@ -188,6 +202,8 @@ function App() {
             })}>Remove</button>
           </article>)}
         </section>
+        {!setup.models.some((model) => model.name === starterModel.name) && <section className="panel"><h2>Starter model</h2>
+          <StarterDownload disabled={!!busy || !setup.library?.space} onDownload={downloadStarter} /></section>}
       </> : view === 'chat' && setup ? <>
         <div className="intro"><h1>Local chat</h1><p>This session’s messages are kept in memory.</p></div>
         {modelId ? <>
@@ -208,6 +224,23 @@ function App() {
     </main>
     <footer className="footer">{status ? <>LocalLLM {status.version}</> : 'LocalLLM'}</footer>
   </div>;
+}
+
+function StarterDownload({ disabled, onDownload }: { disabled: boolean; onDownload: () => void }) {
+  return <div className="starter"><p className="muted">{starterModel.name} · {fileSize(starterModel.bytes)} · {starterModel.license}. Uses an internet connection to Hugging Face.</p>
+    <button className="secondary" disabled={disabled} onClick={onDownload}>Download starter model</button></div>;
+}
+
+function DownloadStatus({ progress }: { progress?: DownloadProgress }) {
+  const eta = progress && progress.bytesPerSecond > 0 ? Math.ceil((progress.totalBytes - progress.receivedBytes) / progress.bytesPerSecond) : undefined;
+  const verifying = progress?.receivedBytes === progress?.totalBytes && !!progress;
+  return <section className="panel download" aria-label="Download progress">
+    <progress aria-label="Starter model bytes received" max={starterModel.bytes} value={progress?.receivedBytes} />
+    <p className="muted">{verifying ? 'Verifying SHA-256…' : progress
+      ? `${fileSize(progress.receivedBytes)} of ${fileSize(progress.totalBytes)}${progress.bytesPerSecond > 0 ? ` · ${fileSize(progress.bytesPerSecond)}/s` : ''}${eta ? ` · about ${eta}s remaining` : ''}${progress.resumed ? ' · Resumed' : ''}`
+      : 'Connecting to Hugging Face…'}</p>
+    <button className="secondary" onClick={() => void window.localLLM.cancelDownload()}>Stop download</button>
+  </section>;
 }
 
 function ModelSelect({ setup, id, change, disabled }: { setup: SetupStatus; id: string; change: (id: string) => void; disabled: boolean }) {

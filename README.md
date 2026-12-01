@@ -18,11 +18,13 @@ npm run package:win
 npm run test:desktop
 ```
 
-The per-user NSIS installer and unpacked test executable are written to `release/`. To start chatting, import an existing compatible GGUF. For the installed-app inference test, download the optional 105 MB development model and run the per-user installer test:
+The per-user NSIS installer and unpacked test executable are written to `release/`. To start chatting, import an existing compatible GGUF or request the optional 105 MB starter model from within the app. For the installed-app inference test, download the starter into the development cache and run the per-user installer test.
 
 ```powershell
 powershell.exe -NoProfile -File scripts/fetch-test-model.ps1
 powershell.exe -NoProfile -File scripts/test-installed.ps1 -WithModel
 ```
+
+Add `-WithDownload` to exercise a live download, cancellation, retry, and checksum verification in the actual installer. See [getting started](docs/GETTING_STARTED.md) for the installed workflow.
 
 See [third-party notices](docs/THIRD_PARTY_NOTICES.md) for details about the bundled runtime.

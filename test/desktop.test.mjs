@@ -119,3 +119,49 @@ test('installed workspace tests inference, streams through the renderer, and pre
     assert.equal((await stat(modelPath)).size, copy.bytes);
   } finally { await app.close(); }
 });
+
+test('starter download writes actual bytes, cancels, retries and verifies the GGUF', {
+  skip: process.env.LOCALLLM_TEST_DOWNLOAD !== '1', timeout: 120_000,
+}, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'localllm-download-profile-'));
+  const diskParent = await mkdtemp(join(tmpdir(), 'localllm-download-models-'));
+  const executablePath = resolve(process.env.LOCALLLM_EXE ?? 'release/win-unpacked/LocalLLM.exe');
+  const app = await _electron.launch({ executablePath, args: [`--user-data-dir=${profile}`], timeout: 10_000 });
+  try {
+    const page = await app.firstWindow();
+    page.setDefaultTimeout(90_000);
+    await app.evaluate(({ dialog }, file) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+    }, diskParent);
+    await page.getByRole('button', { name: 'Choose folder' }).click();
+    await page.getByRole('button', { name: 'Confirm folder' }).click();
+    await page.getByRole('button', { name: 'Folder confirmed' }).waitFor();
+    await page.evaluate(() => {
+      window.downloadEvidence = [];
+      window.localLLM.onDownloadProgress((event) => window.downloadEvidence.push(event));
+      const stopListening = window.localLLM.onDownloadProgress(({ receivedBytes, totalBytes }) => {
+        if (receivedBytes >= 128 * 1024 && receivedBytes < totalBytes) {
+          stopListening();
+          void window.localLLM.cancelDownload();
+        }
+      });
+    });
+    const download = page.getByRole('button', { name: 'Download starter model' });
+    await download.click();
+    await page.getByText(/Download stopped/).waitFor();
+    const cancelled = await page.evaluate(() => window.localLLM.setup());
+    assert.equal(cancelled.models.length, 0);
+    await download.click();
+    await page.getByText('Starter model installed and SHA-256 verified.').waitFor();
+    const installed = await page.evaluate(() => window.localLLM.setup());
+    assert.equal(installed.models.length, 1);
+    assert.equal(installed.models[0].bytes, 105454432);
+    assert.equal(installed.models[0].available, true);
+    const progress = await page.evaluate(() => window.downloadEvidence);
+    assert.ok(progress.some((event) => event.receivedBytes > 0 && event.receivedBytes < event.totalBytes));
+    assert.ok(progress.some((event) => event.receivedBytes === event.totalBytes));
+    console.log(`Starter GGUF: observed ${progress.length} progress events, HTTP resume=${progress.some((entry) => entry.resumed)}`);
+    await page.getByRole('button', { name: 'Run inference test' }).click();
+    await page.getByRole('heading', { name: 'Local chat' }).waitFor();
+  } finally { await app.close(); }
+});

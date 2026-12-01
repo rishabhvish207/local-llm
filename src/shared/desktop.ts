@@ -12,10 +12,26 @@ export const channels = {
   generate: 'workspace:generate',
   cancel: 'workspace:cancel',
   delta: 'workspace:chat-delta',
+  download: 'workspace:download-starter',
+  cancelDownload: 'workspace:cancel-download',
+  downloadProgress: 'workspace:download-progress',
 } as const;
 
 export const themes = ['dark', 'light', 'system'] as const;
 export type Theme = typeof themes[number];
+
+export const starterModel = {
+  name: 'SmolLM2-135M-Instruct Q4_K_M',
+  bytes: 105_454_432,
+  license: 'Apache 2.0',
+} as const;
+
+export interface DownloadProgress {
+  receivedBytes: number;
+  totalBytes: number;
+  bytesPerSecond: number;
+  resumed: boolean;
+}
 
 export interface RuntimeStatus {
   available: boolean;
@@ -83,4 +99,7 @@ export interface DesktopApi {
   generate(modelId: string, messages: ChatMessage[]): Promise<string>;
   cancel(): Promise<void>;
   onDelta(listener: (chunk: string) => void): () => void;
+  downloadStarter(): Promise<ModelInfo>;
+  cancelDownload(): Promise<void>;
+  onDownloadProgress(listener: (progress: DownloadProgress) => void): () => void;
 }

@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, copyFile, lstat, mkdir, open, readFile, realpath, rename, rmdir, statfs, unlink, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
-import type { DiskSpace, LibraryStatus, ModelInfo } from '../shared/desktop';
+import { starterModel } from '../shared/desktop';
+import type { DiskSpace, DownloadProgress, LibraryStatus, ModelInfo } from '../shared/desktop';
 import type { ModelRecord, WorkspaceDatabase } from './database';
+import { downloadStarter, fileSize, starterId } from './download';
 
 const directory = 'LocalLLM Models';
 const markerFile = '.localllm-library.json';
@@ -174,6 +176,28 @@ export class ModelLibrary {
       await unlink(promoted ? target : partial).catch(() => undefined);
       throw error;
     }
+  }
+
+  async installStarter(signal: AbortSignal, onProgress: (progress: DownloadProgress) => void): Promise<ModelInfo> {
+    const existing = this.db.listModels().find((model) => model.id === starterId);
+    if (existing) return { ...await this.checkedModel(existing), available: true };
+    const library = await this.openLibrary();
+    const file = join(library, `${starterId}.gguf`);
+    const partial = join(library, `${starterId}.download.gguf`);
+    if (await fileSize(file)) throw new Error('An unregistered starter model file already exists. Move it out of the library and import it.');
+    const space = await diskSpace(library);
+    await downloadStarter(partial, space.freeBytes - reserveBytes, signal, onProgress);
+    signal.throwIfAborted();
+    const metadata = await readModel(partial);
+    const model: ModelRecord = { id: starterId, name: starterModel.name, source: 'copy', path: file, ...metadata, addedAt: new Date().toISOString() };
+    await rename(partial, file);
+    try {
+      this.db.addModel(model);
+    } catch (error) {
+      await rename(file, partial).catch(() => undefined);
+      throw error;
+    }
+    return { ...model, available: true };
   }
 
   async remove(model: ModelRecord): Promise<number> {
