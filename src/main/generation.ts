@@ -2,7 +2,7 @@ import { cpus } from 'node:os';
 import { generationDefaults } from '../shared/desktop';
 import type { GenerationSettings } from '../shared/desktop';
 
-export function validateGeneration(value: unknown): GenerationSettings {
+export function validateGeneration(value: unknown, threadLimit = Math.min(64, Math.max(1, cpus().length))): GenerationSettings {
   if (!value || typeof value !== 'object') throw new Error('Provide generation settings.');
   const fields = value as Record<string, unknown>;
   function number(key: keyof GenerationSettings, min: number, max: number, integer = true): number {
@@ -14,7 +14,7 @@ export function validateGeneration(value: unknown): GenerationSettings {
   }
   const context = number('context', 512, 16384);
   return {
-    context, maxTokens: number('maxTokens', 16, Math.min(8192, context - 128)), threads: number('threads', 1, Math.min(64, Math.max(1, cpus().length))),
+    context, maxTokens: number('maxTokens', 16, Math.min(8192, context - 128)), threads: number('threads', 1, threadLimit),
     temperature: number('temperature', 0, 2, false), topP: number('topP', 0.01, 1, false), topK: number('topK', 0, 200),
   };
 }

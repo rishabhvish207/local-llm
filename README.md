@@ -6,6 +6,8 @@ The Windows package includes the llama.cpp CPU runtime. First-run setup measures
 
 The current package is unsigned. Windows may identify its publisher as unknown or display a SmartScreen warning.
 
+Workspace settings include global and per-model generation options. Local tools support importing UTF-8 text, editing in chat branches, exporting conversations, measuring CPU inference, and backing up selected workspace records. Windows desktop voices can read replies aloud when available.
+
 ## Build on Windows x64
 
 Use Node.js 22.12 or later and PowerShell. The build downloads dependencies and verifies the pinned llama.cpp archive against the SHA-256 published by its maintainers.
@@ -25,6 +27,6 @@ powershell.exe -NoProfile -File scripts/fetch-test-model.ps1
 powershell.exe -NoProfile -File scripts/test-installed.ps1 -WithModel
 ```
 
-Add `-WithDownload` to exercise a live download, cancellation, retry, and checksum verification in the actual installer. Add `-WithCatalog` to test live search and an additional small GGUF variant. See [getting started](docs/GETTING_STARTED.md) for the installed workflow.
+Add `-WithDownload` to exercise a live download, cancellation, retry, and checksum verification in the actual installer. Add `-WithCatalog` to test live search and an additional small GGUF variant. `-WithVoice` exercises a Windows desktop voice installed on the test machine. See [getting started](docs/GETTING_STARTED.md) for the installed workflow.
 
 See [third-party notices](docs/THIRD_PARTY_NOTICES.md) for details about the bundled runtime.

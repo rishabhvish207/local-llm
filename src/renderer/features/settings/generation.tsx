@@ -11,15 +11,26 @@ const fields = [
   { key: 'threads', title: 'CPU threads', min: 1, max: 64, step: 1 },
 ] as const;
 
-export function GenerationPanel({ cores }: { cores: number }) {
+export function GenerationPanel({ cores, modelId, name }: { cores: number; modelId?: string; name?: string }) {
   const [settings, setSettings] = useState<GenerationSettings>();
   const [state, setState] = useState<{ text: string; error?: boolean }>();
   const [saving, setSaving] = useState(false);
-  useEffect(() => { void window.localLLM.generationSettings().then(setSettings, (error: Error) => setState({ text: error.message, error: true })); }, []);
+  useEffect(() => {
+    let current = true;
+    const load = async () => (modelId ? await window.localLLM.modelSettings(modelId) : null) ?? await window.localLLM.generationSettings();
+    setSettings(undefined);
+    setState(undefined);
+    void load().then((settings) => { if (current) setSettings(settings); }, (error: Error) => {
+      if (current) setState({ text: error.message, error: true });
+    });
+    return () => { current = false; };
+  }, [modelId]);
 
-  function save(value: GenerationSettings, message: string) {
+  function save(value: GenerationSettings | null, message: string) {
     setSaving(true);
-    void window.localLLM.saveGenerationSettings(value).then((saved) => {
+    const apply = async () => (modelId ? await window.localLLM.saveModelSettings(modelId, value) : await window.localLLM.saveGenerationSettings(value!))
+      ?? await window.localLLM.generationSettings();
+    void apply().then((saved) => {
       setSettings(saved);
       setState({ text: message });
     }, (error: Error) => {
@@ -28,7 +39,7 @@ export function GenerationPanel({ cores }: { cores: number }) {
   }
 
   return <section className="panel settings-panel" aria-labelledby="generation-heading">
-    <h2 id="generation-heading">Generation defaults</h2>
+    <h2 id="generation-heading">{name ? `Configure ${name}` : 'Generation defaults'}</h2>
     <p className="muted">Context and CPU thread changes reload the runtime on your next request. An active profile can override temperature.</p>
     {settings && <form onSubmit={(event) => { event.preventDefault(); save(settings, 'Generation settings saved.'); }}>
       <div className="settings-fields">{fields.map(({ key, title, min, max, step }) => <label key={key}>{title}
@@ -37,7 +48,8 @@ export function GenerationPanel({ cores }: { cores: number }) {
           onChange={(event) => setSettings({ ...settings, [key]: event.target.valueAsNumber })} />
       </label>)}</div>
       <div className="actions"><button type="submit" className="primary" disabled={saving}>Save generation settings</button>
-        <button type="button" className="secondary" disabled={saving} onClick={() => save({ ...generationDefaults, threads: Math.min(cores, generationDefaults.threads) }, 'Generation defaults restored.')}>Restore defaults</button></div>
+        <button type="button" className="secondary" disabled={saving} onClick={() => save(modelId ? null : { ...generationDefaults, threads: Math.min(cores, generationDefaults.threads) },
+          modelId ? 'Model now uses workspace defaults.' : 'Generation defaults restored.')}>{modelId ? 'Use workspace defaults' : 'Restore defaults'}</button></div>
     </form>}
     {state && <p role={state.error ? 'alert' : 'status'} className={state.error ? 'notice' : 'muted'}>{state.text}</p>}
   </section>;

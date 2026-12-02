@@ -16,6 +16,21 @@ export const channels = {
   saveGenerationSettings: 'workspace:save-generation-settings',
   openLink: 'workspace:open-link',
   copyText: 'workspace:copy-text',
+  modelSettings: 'workspace:model-settings',
+  saveModelSettings: 'workspace:save-model-settings',
+  revealModel: 'workspace:reveal-model',
+  benchmark: 'workspace:benchmark',
+  benchmarkHistory: 'workspace:benchmark-history',
+  runtimeVersion: 'workspace:runtime-version',
+  pickAttachments: 'workspace:pick-attachments',
+  exportChat: 'workspace:export-chat',
+  exportBackup: 'workspace:export-backup',
+  previewBackup: 'workspace:preview-backup',
+  restoreBackup: 'workspace:restore-backup',
+  voiceOptions: 'workspace:voice-options',
+  saveVoice: 'workspace:save-voice',
+  speak: 'workspace:speak',
+  cancelVoice: 'workspace:cancel-voice',
   download: 'workspace:download-starter',
   cancelDownload: 'workspace:cancel-download',
   downloadProgress: 'workspace:download-progress',
@@ -65,7 +80,28 @@ export interface ChatMessage {
   content: string;
   reasoning?: string;
   generation?: GenerationCompletion;
+  ordinal?: number;
+  attachments?: TextAttachment[];
 }
+
+export interface TextAttachment { id: string; name: string; bytes: number; text: string }
+export interface ChatBranch { conversationId: string; userOrdinal: number }
+
+export const backupSections = ['chats', 'profiles', 'settings', 'benchmarks'] as const;
+export type BackupSection = typeof backupSections[number];
+export interface BackupPreview {
+  token: string;
+  date: string;
+  parts: BackupSection[];
+  chats: number;
+  messages: number;
+  profiles: number;
+  benchmarks: number;
+  collisions: number;
+}
+
+export interface VoiceInfo { name: string; culture: string }
+export interface VoiceSettings { voice: string | null; rate: number }
 
 export interface GenerationSettings {
   context: number;
@@ -125,12 +161,34 @@ export interface ProfileInput {
 }
 export interface Profile extends ProfileInput { id: string }
 
-export interface DiskSpace { path: string; freeBytes: number; totalBytes: number }
+export interface DiskSpace { path: string; freeBytes: number; totalBytes: number; usedBytes: number }
+
+export interface LibraryUsage {
+  managedBytes: number;
+  partialBytes: number;
+  sidecarBytes: number;
+  externalBytes: number;
+}
 
 export interface LibraryStatus {
   path: string;
   space?: DiskSpace;
   issue?: string;
+  usage?: LibraryUsage;
+}
+
+export interface ModelRemoval { removedFileBytes: number; availableBefore?: number; availableAfter?: number }
+
+export interface BenchmarkRun {
+  id: string;
+  modelName: string;
+  quantization?: string;
+  backend: RuntimeStatus['backend'];
+  runtime: string;
+  createdAt: string;
+  threads: number;
+  reason: GenerationCompletion['reason'];
+  metrics: GenerationMetrics;
 }
 
 export interface GgufMetadata { architecture?: string; quantization?: string; contextLength?: number }
@@ -199,13 +257,28 @@ export interface DesktopApi {
   pickLibrary(): Promise<DiskSpace | undefined>;
   confirmLibrary(): Promise<void>;
   importModel(source: ModelInfo['source']): Promise<ModelInfo | undefined>;
-  removeModel(id: string): Promise<number | undefined>;
+  removeModel(id: string): Promise<ModelRemoval | undefined>;
   finishSetup(modelId?: string): Promise<void>;
-  generate(modelId: string, messages: ChatMessage[], saveTo: string | null, profileId: string | null, operationId: string): Promise<GenerationResult>;
+  generate(modelId: string, messages: ChatMessage[], saveTo: string | null, profileId: string | null, operationId: string, attachments?: string[], branch?: ChatBranch): Promise<GenerationResult>;
   cancel(operationId?: string): Promise<void>;
   onDelta(listener: (event: GenerationEvent) => void): () => void;
   generationSettings(): Promise<GenerationSettings>;
   saveGenerationSettings(settings: GenerationSettings): Promise<GenerationSettings>;
+  modelSettings(id: string): Promise<GenerationSettings | null>;
+  saveModelSettings(id: string, settings: GenerationSettings | null): Promise<GenerationSettings | null>;
+  revealModel(id: string): Promise<void>;
+  benchmark(id: string): Promise<BenchmarkRun>;
+  benchmarkHistory(): Promise<BenchmarkRun[]>;
+  runtimeVersion(): Promise<string | null>;
+  pickAttachments(): Promise<TextAttachment[]>;
+  exportChat(id: string, format: 'markdown' | 'json'): Promise<boolean>;
+  exportBackup(sections: BackupSection[]): Promise<boolean>;
+  previewBackup(): Promise<BackupPreview | undefined>;
+  restoreBackup(token: string, overwriteSettings: boolean): Promise<void>;
+  voiceOptions(): Promise<{ voices: VoiceInfo[]; settings: VoiceSettings }>;
+  saveVoice(settings: VoiceSettings): Promise<void>;
+  speak(value: string): Promise<Uint8Array>;
+  cancelVoice(): Promise<void>;
   openLink(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
   downloadStarter(): Promise<ModelInfo>;

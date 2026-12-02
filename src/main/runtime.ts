@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { access, writeFile, unlink } from 'node:fs/promises';
@@ -44,12 +44,24 @@ export class RuntimeManager {
   private operation?: AbortController;
   private operationFinished?: Promise<void>;
   private phase: RuntimeStatus['phase'] = 'idle';
+  private version?: string;
 
   constructor(private readonly executable: string, private readonly dataPath: string) {}
 
   async status(): Promise<RuntimeStatus> {
     const available = await access(this.executable).then(() => true, () => false);
     return { available, phase: this.phase, backend: 'CPU' };
+  }
+
+  async versionLabel(): Promise<string | null> {
+    if (this.version) return this.version;
+    const value = await new Promise<string | null>((resolve) => {
+      execFile(this.executable, ['--version'], { windowsHide: true, cwd: dirname(this.executable), timeout: 4_000, maxBuffer: 8192 }, (error, stdout, stderr) => {
+        resolve(error ? null : `${stdout}\n${stderr}`.match(/^version: ([^\r\n]+)$/m)?.[1]?.trim() ?? null);
+      });
+    });
+    this.version = value ?? undefined;
+    return value;
   }
 
   cancel(): void {
@@ -156,7 +168,7 @@ export class RuntimeManager {
   }
 
   async chat(modelPath: string, modelBytes: number, messages: ChatMessage[], onUpdate: (event: GenerationUpdate) => void,
-    settings: GenerationSettings = generationDefaults, modelContext?: number): Promise<InferenceResult> {
+    settings: GenerationSettings = generationDefaults, modelContext?: number, benchmark = false): Promise<InferenceResult> {
     if (this.operation) throw new Error('Wait for the current generation or stop it first.');
     const controller = new AbortController();
     this.operation = controller;
@@ -207,6 +219,7 @@ export class RuntimeManager {
       const response = await this.request(server, '/v1/chat/completions', signal, {
         model: server.alias, messages: candidate, stream: true, stream_options: { include_usage: true },
         max_tokens: budget, temperature: settings.temperature, top_p: settings.topP, top_k: settings.topK,
+        ...(benchmark ? { cache_prompt: false, seed: 12345, timings_per_token: true } : {}),
       });
       if (!response.ok || !response.body) throw new Error(`The model could not generate a response (HTTP ${response.status}).`);
       const finish = await readChatStream(response.body, (fragment) => {

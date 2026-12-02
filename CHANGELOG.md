@@ -5,6 +5,9 @@
 - Configurable output limits and token-aware context budgeting, with explicit completion states and recoverable partial replies.
 - Streaming Markdown, code highlighting and copying, and separate model-provided reasoning.
 - Near-black workspace, collapsible history, and a bottom composer with model and profile selection.
+- Real model configuration, storage counters, and local CPU benchmark history.
+- Bounded text attachments, edit and regenerate as separate branches, and Markdown or JSON conversation export.
+- Selective workspace backups with checksum verification and restore preview, plus Windows desktop voice playback.
 
 ## 0.1.0 development builds
 

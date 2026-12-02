@@ -53,6 +53,21 @@ test('official llama.cpp CPU runtime streams a real GGUF, cancels, and restarts'
     assert.throws(() => process.kill(serverPid, 0), { code: 'ESRCH' });
     assert.equal((await runtime.status()).phase, 'idle');
     assert.ok((await runtime.chat(model, bytes, prompt, () => {}, settings)).answer.trim().length > 0);
+    const benchmark = await runtime.chat(model, bytes, prompt, () => {}, settings, undefined, true);
+    assert.ok(benchmark.completion.metrics.promptTokensPerSecond > 0);
+    assert.ok(benchmark.completion.metrics.generationTokensPerSecond > 0);
+    const contextLimited = await runtime.chat(model, bytes, [
+      { role: 'user', content: 'This older context was intentionally long. '.repeat(400) },
+      { role: 'assistant', content: 'An older answer.' }, ...prompt,
+    ], () => {}, { ...settings, context: 512 });
+    assert.equal(contextLimited.completion.metrics.omittedTurns, 1);
+    assert.ok(contextLimited.answer.trim());
+    const earlyFailure = new RuntimeManager(resolve('resources/llama/win32-x64/llama-server.exe'), join(dir, 'absent-workspace'));
+    const failed = await earlyFailure.chat(model, bytes, prompt, () => {}, settings);
+    assert.equal(failed.completion.reason, 'failed');
+    assert.equal((await earlyFailure.status()).phase, 'idle');
+    const missingRuntime = new RuntimeManager(join(dir, 'missing.exe'), dir);
+    assert.match((await missingRuntime.chat(model, bytes, prompt, () => {}, settings)).completion.detail, /runtime is missing/);
   } finally {
     await runtime.stop();
   }

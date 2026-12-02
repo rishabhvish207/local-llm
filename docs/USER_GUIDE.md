@@ -18,6 +18,18 @@ Use Enter to send and Shift+Enter for a new line. The model and profile pickers 
 
 Adjust context, maximum output, sampling and CPU threads in **Generation defaults**. Context and thread changes take effect by reloading the runtime for the next request. The model's supported context can reduce the configured window.
 
+Use **Configure** in the model library to keep model-specific generation defaults. An active profile can override temperature for a chat. The storage panel reports logical file sizes and snapshots of disk capacity and availability.
+
+Use the composer’s attachment button to attach up to three UTF-8 text, Markdown, or code files totaling 8 KiB. Open each attachment to preview it before sending. The app sends its contents as reference material and saves the attached text with a saved chat. Edit and regenerate create separate saved branches. Conversations can be exported as Markdown or JSON.
+
+## Benchmarks, backups, and voice
+
+**Benchmarks** measures the selected model using a local fixed prompt and seed. Results include the runtime, device, and context used. The prompt and generation rates come from llama.cpp. The first-token time starts when the app sends the generation request.
+
+In **Settings**, export selected chats, profiles, generation and appearance settings, and benchmark runs. Preview a restore before applying it. Restore makes copies of chats and profiles. Applying backed-up settings requires a separate selection in the preview. Model weights, paths and runtime logs remain outside the backup.
+
+In **Voice playback**, choose an installed Windows desktop voice and adjust its speed. Use **Read aloud** on an assistant reply or **Test saved voice** in Settings. The app generates audio locally with the Windows speech engine.
+
 ## AI profiles
 
 Create a profile from a template or enter your own system instructions. A profile can suggest an imported model and set a generation temperature. Select the profile in Chat to send its instructions with each prompt. Profiles can be duplicated and exported as JSON. Importing creates a new profile and retains its model binding when that registration exists in the current workspace.

@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream, createWriteStream } from 'node:fs';
-import { access, copyFile, lstat, mkdir, open, readFile, realpath, rename, rmdir, statfs, unlink, writeFile } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rmdir, statfs, unlink, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import type { DiskSpace, DownloadProgress, GgufMetadata, LibraryStatus, ModelInfo } from '../shared/desktop';
+import type { DiskSpace, DownloadProgress, GgufMetadata, LibraryStatus, LibraryUsage, ModelInfo, ModelRemoval } from '../shared/desktop';
 import type { ModelRecord, WorkspaceDatabase } from './database';
 import { downloadModel, fileSize } from './download';
 import type { ModelDownload } from './download';
@@ -25,7 +25,7 @@ const inside = (parent: string, target: string) => {
 export async function diskSpace(path: string): Promise<DiskSpace> {
   const disk = await statfs(path);
   if (disk.bsize <= 0 || disk.blocks <= 0) throw new Error('Windows could not read this volume’s capacity.');
-  return { path, freeBytes: disk.bavail * disk.bsize, totalBytes: disk.blocks * disk.bsize };
+  return { path, freeBytes: disk.bavail * disk.bsize, totalBytes: disk.blocks * disk.bsize, usedBytes: (disk.blocks - disk.bfree) * disk.bsize };
 }
 
 export async function volumes(): Promise<DiskSpace[]> {
@@ -152,6 +152,28 @@ export class ModelLibrary {
     }
   }
 
+  async usage(models: ModelInfo[]): Promise<LibraryUsage> {
+    const path = await this.openLibrary();
+    const usage: LibraryUsage = { managedBytes: 0, partialBytes: 0, sidecarBytes: 0, externalBytes: 0 };
+    for (const model of models) {
+      if (!model.available) continue;
+      if (model.source === 'copy' && inside(path, model.path)) usage.managedBytes += model.bytes;
+      if (model.source === 'reference') usage.externalBytes += model.bytes;
+    }
+    for (const entry of await readdir(path, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const dot = entry.name.indexOf('.');
+      if (dot === -1 || !uuid.test(entry.name.slice(0, dot))) continue;
+      const suffix = entry.name.slice(dot).toLowerCase();
+      const key = suffix === '.download.gguf.etag' ? 'sidecarBytes'
+        : ['.download.gguf', '.partial.gguf', '.gguf.relocating'].includes(suffix) ? 'partialBytes' : undefined;
+      if (!key) continue;
+      const file = await lstat(join(path, entry.name)).catch(() => undefined);
+      if (file?.isFile()) usage[key] += file.size;
+    }
+    return usage;
+  }
+
   private assertManagedPath(model: ModelRecord, library: string): void {
     if (!uuid.test(model.id) || !samePath(join(library, `${model.id}.gguf`), model.path)) throw new Error('The managed file path failed validation.');
   }
@@ -232,9 +254,9 @@ export class ModelLibrary {
     return { ...model, available: true };
   }
 
-  async remove(model: ModelRecord): Promise<number> {
+  async remove(model: ModelRecord): Promise<ModelRemoval> {
     this.requireNoMove();
-    let reclaimed = 0;
+    const outcome: ModelRemoval = { removedFileBytes: 0 };
     if (model.source === 'copy') {
       const library = await this.openLibrary();
       this.assertManagedPath(model, library);
@@ -244,12 +266,14 @@ export class ModelLibrary {
       });
       if (stat) {
         if (!stat.isFile() || !samePath(await realpath(model.path), model.path)) throw new Error('The managed path changed. The file was left untouched.');
+        outcome.availableBefore = (await diskSpace(library).catch(() => undefined))?.freeBytes;
         await unlink(model.path);
-        reclaimed = stat.size;
+        outcome.removedFileBytes = stat.size;
+        outcome.availableAfter = (await diskSpace(library).catch(() => undefined))?.freeBytes;
       }
     }
     this.db.deleteModel(model.id);
-    return reclaimed;
+    return outcome;
   }
 
   async startMove(parent: string, signal: AbortSignal): Promise<void> {

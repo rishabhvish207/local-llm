@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Aperture, ArrowLeft, Cpu, Database, Folder, HardDrive, MessageSquare, PanelLeft, Send, Settings2, ShieldCheck, Square, UserRound } from 'lucide-react';
+import { Aperture, ArrowLeft, Cpu, Database, Folder, Gauge, HardDrive, MessageSquare, PanelLeft, Paperclip, Send, Settings2, ShieldCheck, Square, UserRound, X } from 'lucide-react';
 import { starterModel } from '../shared/desktop';
-import type { CatalogFiles, CatalogSearch, ChatMessage, ConversationSummary, DesktopApi, DesktopStatus, DiskSpace, DownloadProgress, GenerationMetrics, Profile, ProfileInput, SetupStatus, Theme } from '../shared/desktop';
+import type { CatalogFiles, CatalogSearch, ChatMessage, ConversationSummary, DesktopApi, DesktopStatus, DiskSpace, DownloadProgress, GenerationMetrics, Profile, ProfileInput, SetupStatus, TextAttachment, Theme } from '../shared/desktop';
 import { ChatBubble } from './features/chat/message';
 import { GenerationPanel } from './features/settings/generation';
+import { StorageOverview, capacity } from './features/models/storage';
+import { Benchmarks } from './features/benchmarks/panel';
+import { About } from './features/about/panel';
+import { Backups } from './features/settings/backups';
+import { useVoicePlayback, VoicePanel } from './features/settings/voice';
+import { application } from '../shared/branding';
 import './styles.css';
 
 declare global {
@@ -14,9 +20,11 @@ declare global {
 const memory = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 const fileSize = (bytes: number) => bytes >= 1024 ** 3 ? memory(bytes) : `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
 const downloadLabel = 'Downloading model';
-type View = 'setup' | 'models' | 'profiles' | 'settings' | 'chat';
+type View = 'setup' | 'models' | 'profiles' | 'settings' | 'chat' | 'benchmarks' | 'about';
 
 function App() {
+  const voice = useVoicePlayback();
+  const [canSpeak, setCanSpeak] = useState(false);
   const [status, setStatus] = useState<DesktopStatus>();
   const [setup, setSetup] = useState<SetupStatus>();
   const [view, setView] = useState<View>('setup');
@@ -32,6 +40,9 @@ function App() {
   const chatScroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [draft, setDraft] = useState('');
+  const [pendingFiles, setPendingFiles] = useState<TextAttachment[]>([]);
+  const [editing, setEditing] = useState<number>();
+  const composerField = useRef<HTMLTextAreaElement>(null);
   const [progress, setProgress] = useState<DownloadProgress>();
   const [history, setHistory] = useState<ConversationSummary[]>([]);
   const [savedChat, setSavedChat] = useState<ConversationSummary>();
@@ -40,10 +51,12 @@ function App() {
   const [rename, setRename] = useState<string>();
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [profileId, setProfileId] = useState('');
+  const [configuration, setConfiguration] = useState<string>();
   const modelId = setup?.models.some((model) => model.id === selected && model.available) ? selected
     : (setup?.verifiedModel ?? setup?.models.find((model) => model.available)?.id ?? '');
 
   useEffect(() => {
+    void window.localLLM.voiceOptions().then(({ voices }) => setCanSpeak(voices.length > 0), () => undefined);
     void Promise.all([window.localLLM.status(), window.localLLM.setup(), window.localLLM.chats(''), window.localLLM.profiles()]).then(([system, initial, chats, savedProfiles]) => {
       setStatus(system);
       setSetup(initial);
@@ -100,6 +113,8 @@ function App() {
     setStream(undefined);
     follow.current = true;
     setDraft('');
+    setPendingFiles([]);
+    setEditing(undefined);
     setRename(undefined);
     setError('');
   }
@@ -112,6 +127,8 @@ function App() {
     setProfileId(chat.profileId ?? '');
     setTemporary(false);
     setDraft('');
+    setPendingFiles([]);
+    setEditing(undefined);
     setRename(undefined);
   }); }
 
@@ -121,35 +138,59 @@ function App() {
     setView(destination);
   }
 
-  async function send(override?: string) {
+  function pickAttachments() { return run('Choosing attachments', async () => {
+    const files = await window.localLLM.pickAttachments();
+    const combined = [...pendingFiles, ...files];
+    if (combined.length > 3 || combined.reduce((sum, file) => sum + file.bytes, 0) > 8192) throw new Error('Attach up to three text files totaling 8 KiB.');
+    setPendingFiles(combined);
+  }); }
+
+  function beginEdit(index: number) {
+    const message = messages[index];
+    if (!message || message.role !== 'user') return;
+    setDraft(message.content);
+    setEditing(index);
+    setPendingFiles([]);
+    composerField.current?.focus();
+  }
+
+  async function send(override?: string, forkIndex = override ? undefined : editing) {
     const prompt = (override ?? draft).trim();
     if (!prompt || !modelId || busy || activeStream.current) return;
     const operation = { id: crypto.randomUUID(), answer: '', reasoning: '' };
     activeStream.current = operation;
-    const context: ChatMessage[] = [...messages, { role: 'user', content: prompt }];
-    if (!override) setDraft('');
+    const original = forkIndex === undefined ? undefined : messages[forkIndex];
+    const branch = savedChat && original?.ordinal ? { conversationId: savedChat.id, userOrdinal: original.ordinal } : undefined;
+    const selectedFiles = override ? [] : pendingFiles;
+    const files = selectedFiles.length ? selectedFiles : original?.attachments ?? [];
+    const context: ChatMessage[] = [...(forkIndex === undefined ? messages : messages.slice(0, forkIndex)), { role: 'user', content: prompt, attachments: files }];
+    if (!override) { setDraft(''); setPendingFiles([]); }
     setError('');
     follow.current = true;
     setMessages(context);
     setStream({ answer: '', reasoning: '' });
     try {
-      const input = temporary ? context.slice(-39).filter((message) => message.content.trim()).map(({ role, content }) => ({ role, content })) : context.slice(-1);
+      const input: ChatMessage[] = temporary ? context.slice(-39).filter((message) => message.content.trim()) : [{ role: 'user', content: prompt }];
       const activeProfile = profiles.find(({ id }) => id === profileId);
-      const result = await window.localLLM.generate(modelId, input, temporary ? null : savedChat?.id ?? 'new', activeProfile?.id ?? null, operation.id);
+      const picked = branch && !selectedFiles.length ? undefined : files.map((file) => file.id);
+      const result = await window.localLLM.generate(modelId, input, temporary ? null : branch ? 'new' : savedChat?.id ?? 'new', activeProfile?.id ?? null, operation.id, picked, branch);
       if (!temporary && !result.conversation && result.completion.reason === 'stopped') {
         setMessages(messages);
-        if (!override) setDraft((current) => current || prompt);
+        if (!override) { setDraft((current) => current || prompt); setPendingFiles(selectedFiles); }
       } else {
         setMessages([...context, { role: 'assistant', content: result.answer, reasoning: result.reasoning, generation: result.completion }]);
       }
       if (result.conversation) {
         setSavedChat(result.conversation);
+        setMessages((await window.localLLM.chat(result.conversation.id)).messages);
         await refreshHistory();
       }
+      setEditing(undefined);
     } catch (error) {
-      setMessages([...context, { role: 'assistant', content: operation.answer, reasoning: operation.reasoning,
+      if (branch && !operation.answer && !operation.reasoning) setMessages(messages);
+      else setMessages([...context, { role: 'assistant', content: operation.answer, reasoning: operation.reasoning,
         generation: { reason: 'failed', detail: error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : 'Generation failed.' } }]);
-      if (!override && !operation.answer && !operation.reasoning) setDraft((current) => current || prompt);
+      if (!override && !operation.answer && !operation.reasoning) { setDraft((current) => current || prompt); setPendingFiles(selectedFiles); }
     } finally {
       activeStream.current = null;
       setStream(undefined);
@@ -192,13 +233,15 @@ function App() {
   }); }
 
   return <div className={view === 'chat' ? 'shell workspace-shell' : 'shell'}>
+    {voice.player}
     <header className="topbar">
-      <div className="brand"><span className="brand-icon"><Aperture size={19} aria-hidden /></span>LocalLLM</div>
+      <div className="brand"><span className="brand-icon"><Aperture size={19} aria-hidden /></span>{application.name}</div>
       <nav aria-label="Workspace">
         {setup?.completed && <>
           <button className="quiet" disabled={!!busy} aria-current={view === 'chat' ? 'page' : undefined} onClick={() => navigate('chat')}><MessageSquare size={16} aria-hidden /> Chat</button>
           <button className="quiet" disabled={!!busy} aria-current={view === 'models' ? 'page' : undefined} onClick={() => navigate('models')}><Folder size={16} aria-hidden /> Models</button>
           <button className="quiet" disabled={!!busy} aria-current={view === 'profiles' ? 'page' : undefined} onClick={() => navigate('profiles')}><UserRound size={16} aria-hidden /> Profiles</button>
+          <button className="quiet" disabled={!!busy} aria-current={view === 'benchmarks' ? 'page' : undefined} onClick={() => navigate('benchmarks')}><Gauge size={16} aria-hidden /> Benchmarks</button>
         </>}
         <button className="quiet" disabled={!!busy} onClick={() => navigate(view === 'settings' ? setup?.completed ? 'chat' : 'setup' : 'settings')}>
           {view === 'settings' ? <><ArrowLeft size={16} aria-hidden /> Back</> : <><Settings2 size={16} aria-hidden /> Settings</>}
@@ -206,6 +249,7 @@ function App() {
       </nav>
     </header>
     <main className={view === 'chat' ? 'content chat-view' : 'content'}>
+      {voice.error && <p className="notice" role="alert">{voice.error}</p>}
       {error && <p role="alert" className="notice">{error}</p>}
       {notice && <p role="status" className="notice success">{notice}</p>}
       {busy && <div className="operation" role="status">{busy}…{busy === 'Testing local inference' && <button className="secondary" onClick={() => void window.localLLM.cancel()}>Stop test</button>}
@@ -261,17 +305,22 @@ function App() {
           </select>
         </section>
         <GenerationPanel cores={status?.logicalCores ?? 1} />
-        <section className="panel"><h2>Setup and repair</h2><p className="muted">Open the setup tools to check the runtime and model storage.</p>
-          <div className="actions"><button className="secondary" onClick={() => navigate('setup')}>Open setup</button></div></section>
-      </> : view === 'models' && setup ? <>
+        <VoicePanel playback={voice} />
+        <Backups busy={!!busy || !!stream} run={run} report={setNotice} refresh={async () => {
+          await Promise.all([refreshHistory(), refreshProfiles(), window.localLLM.status().then(setStatus)]);
+        }} />
+        <section className="panel"><h2>Workspace</h2><p className="muted">Check the runtime, model storage and installed component versions.</p>
+          <div className="actions"><button className="secondary" onClick={() => navigate('setup')}>Open setup</button><button className="secondary" onClick={() => navigate('about')}>About {application.name}</button></div></section>
+      </> : view === 'about' ? <About status={status} /> : view === 'benchmarks' && setup ?
+        <Benchmarks models={setup.models} selected={modelId} disabled={!!busy || !!stream} run={run} />
+      : view === 'models' && setup ? <>
         <div className="intro"><h1>Model library</h1><p>Import GGUF files for local CPU inference.</p></div>
-        <section className="panel"><h2>Storage</h2><p className="path">{setup.library?.path}</p>
-          {setup.library?.space && <p className="muted">{memory(setup.library.space.freeBytes)} available · {fileSize(setup.models.filter((model) => model.source === 'copy' && model.available).reduce((total, model) => total + model.bytes, 0))} in managed GGUF files</p>}
+        <section className="panel"><h2>Storage</h2><StorageOverview library={setup.library} />
           {setup.library?.issue && <p className="notice">{setup.library.issue}</p>}
           {setup.relocation && <p className="notice">Pending model library move to {setup.relocation.destination}. Reconnect both locations to resume.</p>}
           <div className="actions"><button className="secondary" disabled={!!busy || !setup.library?.space} onClick={() => void importModel('copy')}>Copy GGUF into library</button>
             <button className="secondary" disabled={!!busy || !setup.library?.space} onClick={() => void importModel('reference')}>Reference original GGUF</button>
-            <button className="secondary" disabled={!!busy || (!setup.library?.space && !setup.relocation)} onClick={() => void run('Moving model library', async () => {
+            <button className="secondary" disabled={!!busy || !!stream || (!setup.library?.space && !setup.relocation)} onClick={() => void run('Moving model library', async () => {
               try { if (await window.localLLM.relocateLibrary()) setNotice('Model library moved and verified.'); }
               finally { await refresh(); }
             })}>{setup.relocation ? 'Resume library move' : 'Move library'}</button>
@@ -283,12 +332,22 @@ function App() {
             <div><h3>{model.name}</h3><p className="muted">{model.source === 'copy' ? 'Managed copy' : 'External reference'} · {fileSize(model.bytes)} · GGUF v{model.ggufVersion}{!model.available && ' · File unavailable'}</p><p className="path">{model.path}</p>
               {(model.metadata?.architecture || model.metadata?.quantization || model.metadata?.contextLength) && <p className="muted">{[model.metadata.architecture, model.metadata.quantization, model.metadata.contextLength ? `${model.metadata.contextLength.toLocaleString()} model context` : undefined].filter(Boolean).join(' · ')}</p>}
               {model.origin && <p className="path">Source: {model.origin}</p>}</div>
-            <button className="secondary" aria-label={`Remove ${model.name}`} disabled={!!busy} onClick={() => void run('Removing model', async () => {
-              const bytes = await window.localLLM.removeModel(model.id);
-              if (bytes !== undefined) { await refresh(); setNotice(bytes > 0 ? `Removed a ${fileSize(bytes)} model file.` : 'Removed the model registration.'); }
-            })}>Remove</button>
+            <div className="chat-actions model-actions">
+              {model.available && <><button type="button" className="secondary" disabled={!!stream || !!busy} aria-label={`Chat with ${model.name}`} onClick={() => { newChat(false); setSelected(model.id); navigate('chat'); }}>Chat</button>
+                <button type="button" className="secondary" aria-label={`Configure ${model.name}`} disabled={!!busy} onClick={() => setConfiguration(configuration === model.id ? undefined : model.id)}>Configure</button>
+                <button type="button" className="quiet" aria-label={`Show ${model.name} in Explorer`} disabled={!!busy} onClick={() => void run('Opening Explorer', () => window.localLLM.revealModel(model.id))}>Show in Explorer</button></>}
+              <button className="secondary" aria-label={`Remove ${model.name}`} disabled={!!busy || !!stream} onClick={() => void run('Removing model', async () => {
+                const result = await window.localLLM.removeModel(model.id);
+                if (!result) return;
+                await refresh();
+                const detail = result.availableBefore !== undefined && result.availableAfter !== undefined
+                  ? ` Volume available before ${capacity(result.availableBefore)} and after ${capacity(result.availableAfter)}.` : '';
+                setNotice(result.removedFileBytes ? `Removed a ${fileSize(result.removedFileBytes)} model file.${detail}` : 'Removed the model registration.');
+              })}>Remove</button>
+            </div>
           </article>)}
         </section>
+        {setup.models.filter((model) => model.id === configuration).map((model) => <GenerationPanel key={model.id} cores={status?.logicalCores ?? 1} modelId={model.id} name={model.name} />)}
         {!setup.models.some((model) => model.name === starterModel.name) && <section className="panel"><h2>Starter model</h2>
           <StarterDownload disabled={!!busy || !setup.library?.space} onDownload={downloadStarter} /></section>}
         <ModelCatalog run={run} disabled={!!busy} install={downloadCatalog} canInstall={!!setup.library?.space} memoryBytes={status?.memoryBytes} />
@@ -328,6 +387,12 @@ function App() {
                 await window.localLLM.pinChat(savedChat.id, !savedChat.pinned);
                 setSavedChat({ ...savedChat, pinned: !savedChat.pinned }); await refreshHistory();
               })}>{savedChat.pinned ? 'Unpin' : 'Pin'}</button>
+              <button className="quiet" disabled={!!busy || !!stream} onClick={() => void run('Exporting chat', async () => {
+                if (await window.localLLM.exportChat(savedChat.id, 'markdown')) setNotice('Conversation exported as Markdown.');
+              })}>Export Markdown</button>
+              <button className="quiet" disabled={!!busy || !!stream} onClick={() => void run('Exporting chat', async () => {
+                if (await window.localLLM.exportChat(savedChat.id, 'json')) setNotice('Conversation exported as JSON.');
+              })}>Export JSON</button>
               <button className="quiet" disabled={!!busy} onClick={() => void run('Deleting chat', async () => {
                 if (await window.localLLM.removeChat(savedChat.id)) { newChat(false); await refreshHistory(); }
               })}>Delete chat</button>
@@ -339,18 +404,30 @@ function App() {
             follow.current = target.scrollHeight - target.scrollTop - target.clientHeight < 100;
           }}><section className="chat" aria-label="Conversation">
             {messages.length === 0 && <div className="chat-empty"><h2>What would you like to work on?</h2><p className="muted">Your selected model runs on this device.</p></div>}
-            {messages.map((message, index) => <ChatBubble key={index} message={message} recover={index === messages.length - 1 && !stream ? (action) => {
+            {messages.map((message, index) => <ChatBubble key={index} message={message}
+              edit={!stream && !busy && message.role === 'user' ? () => beginEdit(index) : undefined}
+              regenerate={!stream && !busy && message.role === 'assistant' && messages[index - 1]?.role === 'user' ? () => void send(messages[index - 1]!.content, index - 1) : undefined}
+              read={canSpeak && !stream && voice.phase === 'idle' && message.role === 'assistant' && message.content.trim() ? () => void voice.play(message.content) : undefined}
+              recover={index === messages.length - 1 && !stream ? (action) => {
               if (action === 'continue') void send('Continue the previous answer from where it stopped.');
-              else { const previous = messages[index - 1]; if (previous?.role === 'user') void send(previous.content); }
+              else { const previous = messages[index - 1]; if (previous?.role === 'user') void send(previous.content, index - 1); }
             } : undefined} />)}
             {stream && (stream.answer || stream.reasoning) && <ChatBubble message={{ role: 'assistant', content: stream.answer, reasoning: stream.reasoning }} streaming />}
           </section></div>
           <div className="composer-wrap"><form className="composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+            {editing !== undefined && <div className="composer-edit">{savedChat ? 'Editing in a new branch' : 'Editing the temporary conversation'}
+              <button type="button" className="quiet" onClick={() => setEditing(undefined)}>Cancel edit</button></div>}
+            {!!pendingFiles.length && <div className="attachment-list composer-attachments">{pendingFiles.map((file) => <div key={file.id}>
+              <details><summary>{file.name} · {capacity(file.bytes)}</summary><pre>{file.text}</pre></details>
+              <button className="icon-button" type="button" aria-label={`Remove attachment ${file.name}`} onClick={() => setPendingFiles(pendingFiles.filter(({ id }) => id !== file.id))}><X size={14} aria-hidden /></button>
+            </div>)}</div>}
             <label className="sr-only" htmlFor="message">Message</label>
-            <textarea id="message" value={draft} rows={1} maxLength={16000} placeholder="Write a message" onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+            <textarea id="message" ref={composerField} value={draft} rows={1} maxLength={16000} placeholder="Write a message" onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
             }} />
-            <div className="composer-controls"><ModelSelect setup={setup} id={modelId} change={setSelected} disabled={!!busy || !!stream} />
+            <div className="composer-controls"><button type="button" className="icon-button" title="Attach text, Markdown or code" aria-label="Attach text, Markdown or code"
+              disabled={!!busy || !!stream || pendingFiles.length >= 3} onClick={() => void pickAttachments()}><Paperclip size={16} aria-hidden /></button>
+              <ModelSelect setup={setup} id={modelId} change={setSelected} disabled={!!busy || !!stream} />
             <label className="model-select">AI profile<select value={profiles.some(({ id }) => id === profileId) ? profileId : ''} disabled={!!busy || !!stream} onChange={(event) => {
               const profile = profiles.find(({ id }) => id === event.target.value);
               setProfileId(profile?.id ?? '');
@@ -358,7 +435,8 @@ function App() {
             }}><option value="">No profile</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
             {stream ? <button className="secondary composer-send" type="button" onClick={() => void window.localLLM.cancel(activeStream.current?.id)}><Square size={16} aria-hidden /> Stop</button>
               : <button className="primary composer-send" type="submit" disabled={!!busy || !draft.trim()}><Send size={16} aria-hidden /> Send</button>}</div>
-          </form>{stream && <p className="composer-status" role="status">
+          </form>{voice.phase !== 'idle' && <div className="composer-status actions"><span role="status">{voice.phase === 'playing' ? 'Reading aloud' : 'Preparing audio'}</span>
+            <button className="secondary" type="button" onClick={voice.stop}>Stop voice</button></div>}{stream && <p className="composer-status" role="status">
             {stream.stage === 'budgeting' ? 'Checking context' : stream.stage === 'generating' ? 'Generating' : 'Preparing model'}
             {stream.metrics?.inputTokens !== undefined && ` · ${stream.metrics.inputTokens.toLocaleString()} / ${stream.metrics.context?.toLocaleString()} context tokens`}
           </p>}</div>
@@ -367,7 +445,7 @@ function App() {
         </div>
       </> : null}
     </main>
-    <footer className="footer">{status ? <>LocalLLM {status.version}</> : 'LocalLLM'}</footer>
+    <footer className="footer">{application.name}{status && ` ${status.version}`}</footer>
   </div>;
 }
 

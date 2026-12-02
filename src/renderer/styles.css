@@ -159,6 +159,25 @@ h2, .panel > label { font-size: 16px; font-weight: 650; }
 .settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 14px; margin-top: 16px; }
 .settings-fields label { display: grid; gap: 5px; font-size: 13px; color: var(--muted); }
 .settings-fields input { min-width: 0; border: 1px solid var(--border); background: var(--background); border-radius: 7px; padding: 7px 9px; color: var(--foreground); }
+.storage-overview progress { width: 100%; height: 7px; margin-top: 12px; accent-color: var(--muted); }
+.storage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-block: 14px; }
+.storage-grid dt { color: var(--muted); font-size: 12px; }
+.storage-grid dd { font-variant-numeric: tabular-nums; font-size: 14px; overflow-wrap: anywhere; }
+.model-actions { max-width: 45%; justify-content: end; }
+.benchmark-record { padding-block: 14px; border-bottom: 1px solid var(--border); }
+.benchmark-record:last-child { border: 0; padding-bottom: 0; }
+.benchmark-record h3 { font-size: 14px; font-weight: 650; }
+.message-actions { display: flex; gap: 3px; }
+.attachment-list { display: grid; gap: 4px; margin-block: 8px; }
+.attachment-list details { min-width: 0; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px; }
+.attachment-list summary { font-size: 12px; cursor: pointer; color: var(--muted); }
+.attachment-list pre { max-height: 100px; overflow-y: auto; white-space: pre-wrap; margin-top: 5px; font-size: 12px; }
+.composer-attachments > div, .composer-edit { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
+.composer-edit { justify-content: space-between; padding-left: 8px; }
+.backup-options { margin-block: 14px 8px; display: grid; gap: 5px; }
+.backup-options legend { margin-bottom: 6px; font-size: 13px; color: var(--muted); }
+.backup-options label, .backup-option { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.backup-preview { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
 @media (max-width: 680px) {
   .chat-layout:not(.collapsed) { grid-template-columns: 170px minmax(0, 1fr); }
   .history { padding: 10px; }

@@ -1,13 +1,18 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, protocol, session, shell } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
+import { randomUUID } from 'node:crypto';
 import { mkdir, open, realpath, statfs, writeFile } from 'node:fs/promises';
 import { arch, cpus, totalmem, version } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { channels, desktopUrl, themes } from '../shared/desktop';
-import type { ChatMessage, DesktopStatus, GenerationResult, GenerationUpdate, ProfileInput, SetupStatus, Theme } from '../shared/desktop';
+import type { BenchmarkRun, ChatBranch, ChatMessage, DesktopStatus, GenerationResult, GenerationUpdate, ProfileInput, SetupStatus, TextAttachment, Theme, VoiceSettings } from '../shared/desktop';
+import { application } from '../shared/branding';
 import { safeExternalUrl } from '../shared/external-url';
 import { generationSettings, validateGeneration } from './generation';
+import { attachmentLimits, contextWithAttachments, readTextAttachment, textExtensions } from './text-attachments';
+import { maximumBackupBytes, validateSections } from './workspace-backup';
+import { WindowsSpeech } from './windows-speech';
 import { WorkspaceDatabase } from './database';
 import { ModelCatalog } from './catalog';
 import { starterDownload } from './download';
@@ -15,13 +20,13 @@ import type { ModelDownload } from './download';
 import { ModelLibrary, volumes } from './library';
 import { RuntimeManager } from './runtime';
 
-app.setName('localllm');
-app.setAppUserModelId('io.github.rishabhvish207.localllm');
+app.setName(application.dataName);
+app.setAppUserModelId(application.windowsId);
 protocol.registerSchemesAsPrivileged([
   { scheme: 'localllm', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
 
-const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 let window: BrowserWindow | undefined;
 let database: WorkspaceDatabase | undefined;
 let runtime: RuntimeManager | undefined;
@@ -31,6 +36,7 @@ let activeRelocation: AbortController | undefined;
 interface ActiveGeneration { id: string; stopped: boolean; finished?: Promise<GenerationResult> }
 let activeGeneration: ActiveGeneration | undefined;
 let runtimeMaintenance = false;
+const speech = new WindowsSpeech();
 let closing = false;
 
 function exclusive<T>(action: () => Promise<T>): Promise<T> {
@@ -68,18 +74,26 @@ function modelId(input: unknown): string {
   return input;
 }
 
-function chatMessages(input: unknown): ChatMessage[] {
+function chatMessages(input: unknown, resolveAttachments: (ids: unknown) => TextAttachment[]): ChatMessage[] {
   if (!Array.isArray(input) || input.length < 1 || input.length > 40) throw new Error('Send between 1 and 40 messages in a request.');
   const messages = input.map((value): ChatMessage => {
     if (!value || !['user', 'assistant'].includes(value.role) || typeof value.content !== 'string' || !value.content.trim() || value.content.length > 16_000) {
       throw new Error('The conversation contains an invalid message.');
     }
-    return { role: value.role, content: value.content };
+    return { role: value.role, content: value.content, attachments: resolveAttachments(value.attachmentIds) };
   });
   if (messages.at(-1)?.role !== 'user' || messages.reduce((total, message) => total + message.content.length, 0) > 32_000) {
     throw new Error('Send a user message with a shorter conversation.');
   }
   return messages;
+}
+
+function chatBranch(value: unknown): ChatBranch | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null) throw new Error('Invalid source message.');
+  const { conversationId, userOrdinal } = value as Partial<ChatBranch>;
+  if (typeof userOrdinal !== 'number' || !Number.isSafeInteger(userOrdinal) || userOrdinal < 1) throw new Error('Invalid source message.');
+  return { conversationId: modelId(conversationId), userOrdinal };
 }
 
 function profileInput(input: unknown): ProfileInput {
@@ -96,9 +110,24 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
   const defaultParent = app.getPath('documents');
   const catalog = new ModelCatalog(db);
   let candidate: string | undefined;
+  const attachmentRegistry = new Map<string, TextAttachment>();
+  function attachments(value: unknown): TextAttachment[] {
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || value.length > attachmentLimits.files || new Set(value).size !== value.length) throw new Error('Attach up to three different text files.');
+    const files = value.map((id) => {
+      const attachment = attachmentRegistry.get(modelId(id));
+      if (!attachment) throw new Error('One attachment is unavailable. Select the file again.');
+      return attachment;
+    });
+    if (files.reduce((total, file) => total + file.bytes, 0) > attachmentLimits.totalBytes) throw new Error('Attachments may use up to 8 KiB combined.');
+    return files;
+  }
+  const modelDefaults = (id: string) => generationSettings(db.getSetting(`generation.model.${id}`) ?? db.getSetting('generation'));
+  const voiceSettings = (): VoiceSettings => JSON.parse(db.getSetting('voice') ?? '{"voice":null,"rate":0}') as VoiceSettings;
   register(channels.setup, 0, async (): Promise<SetupStatus> => {
     const [storage, disks, models, runtimeStatus] = await Promise.all([library.status(), volumes(), library.list(), engine.status()]);
     const setup = db.getSetting('completedSetup');
+    if (storage?.space) storage.usage = await library.usage(models).catch(() => undefined);
     return { defaultParent, library: storage, disks, models, runtime: runtimeStatus, completed: setup !== undefined, relocation: library.relocationStatus(),
       verifiedModel: models.some((model) => model.id === setup && model.available) ? setup : undefined };
   });
@@ -198,6 +227,65 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     return db.conversations.list(query.trim());
   });
   register(channels.chat, 1, (_event, [id]) => db.conversations.open(modelId(id)));
+  register(channels.exportBackup, 1, (_event, [input]) => exclusive(async () => {
+    const sections = validateSections(input);
+    const selection = await dialog.showSaveDialog(window!, { title: 'Save workspace backup', defaultPath: `LocalLLM Backup ${new Date().toISOString().slice(0, 10)}.json`,
+      filters: [{ name: 'LocalLLM backup', extensions: ['json'] }], properties: ['dontAddToRecent'] });
+    if (selection.canceled || !selection.filePath) return false;
+    await writeFile(selection.filePath, db.backup.serialize(sections), { encoding: 'utf8', flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'EEXIST') throw new Error('Choose a new filename for this backup.');
+      throw error;
+    });
+    return true;
+  }));
+  register(channels.previewBackup, 0, () => exclusive(async () => {
+    const selection = await dialog.showOpenDialog(window!, { title: 'Open workspace backup', properties: ['openFile', 'dontAddToRecent'],
+      filters: [{ name: 'LocalLLM backup', extensions: ['json'] }] });
+    if (selection.canceled || !selection.filePaths[0]) return undefined;
+    const file = await open(selection.filePaths[0], 'r');
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size < 1 || stat.size > maximumBackupBytes) throw new Error('Choose a LocalLLM backup no larger than 24 MiB.');
+      const data = Buffer.alloc(stat.size + 1);
+      const { bytesRead } = await file.read(data, 0, data.length, 0);
+      if (bytesRead !== stat.size) throw new Error('The backup changed during import. Select it again.');
+      return db.backup.preview(data.subarray(0, bytesRead).toString('utf8'));
+    } finally { await file.close(); }
+  }));
+  register(channels.restoreBackup, 2, (_event, [token, overwrite]) => exclusive(async () => db.backup.restore(token, overwrite)));
+  register(channels.pickAttachments, 0, () => exclusive(async () => {
+    const selection = await dialog.showOpenDialog(window!, { title: 'Attach text, Markdown or code', properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
+      filters: [{ name: 'UTF-8 text and code', extensions: textExtensions }] });
+    if (selection.canceled) return [];
+    if (selection.filePaths.length > attachmentLimits.files) throw new Error('Select at most three text files.');
+    const files = await Promise.all(selection.filePaths.map(readTextAttachment));
+    if (files.reduce((total, file) => total + file.bytes, 0) > attachmentLimits.totalBytes) throw new Error('Attachments may use up to 8 KiB combined.');
+    for (const file of files) {
+      attachmentRegistry.set(file.id, file);
+      if (attachmentRegistry.size > 64) attachmentRegistry.delete(attachmentRegistry.keys().next().value!);
+    }
+    return files;
+  }));
+  register(channels.exportChat, 2, (_event, [id, format]) => exclusive(async () => {
+    if (format !== 'markdown' && format !== 'json') throw new Error('Choose Markdown or JSON.');
+    const chat = db.conversations.export(modelId(id));
+    const extension = format === 'markdown' ? 'md' : 'json';
+    const filename = chat.title.replace(/[^\p{L}\d _-]/gu, '_').trim().slice(0, 80) || 'chat';
+    const selected = await dialog.showSaveDialog(window!, { title: 'Export conversation', defaultPath: `LocalLLM ${filename}.${extension}`,
+      filters: [{ name: format === 'markdown' ? 'Markdown' : 'JSON', extensions: [extension] }], properties: ['dontAddToRecent'] });
+    if (selected.canceled || !selected.filePath) return false;
+    const body = format === 'json' ? JSON.stringify({ type: 'localllm.chat', version: 1, conversation: chat }, null, 2)
+      : [`# ${chat.title}`, ...chat.messages.map((message) => [
+        `## ${message.role === 'assistant' ? 'Assistant' : 'User'}`,
+        ...(message.reasoning ? [`### Thinking\n\n${message.reasoning}`] : []), message.content,
+        ...(message.attachments ?? []).map((file) => `### Attached text: ${file.name}\n\n${file.text.split(/\r?\n/).map((line) => `    ${line}`).join('\n')}`),
+      ].filter(Boolean).join('\n\n'))].join('\n\n');
+    await writeFile(selected.filePath, `${body}\n`, { encoding: 'utf8', flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'EEXIST') throw new Error('Choose a new filename for this conversation export.');
+      throw error;
+    });
+    return true;
+  }));
   register(channels.renameChat, 2, (_event, [id, title]) => exclusive(async () => {
     if (typeof title !== 'string' || title.length > 100 || !title.trim()) throw new Error('Enter a title between 1 and 100 characters.');
     db.conversations.rename(modelId(id), title.trim());
@@ -263,11 +351,59 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     } finally { await file.close(); }
   }));
   register(channels.generationSettings, 0, () => generationSettings(db.getSetting('generation')));
+  register(channels.voiceOptions, 0, async () => ({ voices: await speech.voices(), settings: voiceSettings() }));
+  register(channels.saveVoice, 1, async (_event, [input]) => {
+    if (!input || typeof input !== 'object') throw new Error('Invalid voice settings.');
+    const { voice, rate } = input as Partial<VoiceSettings>;
+    if (typeof rate !== 'number' || !Number.isInteger(rate) || rate < -5 || rate > 5 ||
+        (voice !== null && (typeof voice !== 'string' || !(await speech.voices()).some(({ name }) => name === voice)))) throw new Error('Choose an installed voice and a speed between -5 and 5.');
+    db.setSetting('voice', JSON.stringify({ voice, rate }));
+  });
+  register(channels.speak, 1, (_event, [value]) => {
+    if (closing || typeof value !== 'string' || !value.trim() || value.length > 4000) throw new Error('Choose up to 4,000 characters to read aloud.');
+    return speech.synthesize(value, voiceSettings());
+  });
+  register(channels.cancelVoice, 0, () => speech.cancel());
   register(channels.saveGenerationSettings, 1, (_event, [value]) => {
     const validated = validateGeneration(value);
     db.setSetting('generation', JSON.stringify(validated));
     return validated;
   });
+  register(channels.modelSettings, 1, (_event, [id]) => {
+    const key = modelId(id);
+    const raw = db.getSetting(`generation.model.${key}`);
+    return raw ? generationSettings(raw) : null;
+  });
+  register(channels.saveModelSettings, 2, (_event, [id, input]) => {
+    const key = modelId(id);
+    if (!db.listModels().some((model) => model.id === key)) throw new Error('This model is no longer registered.');
+    if (input === null) { db.clearSetting(`generation.model.${key}`); return null; }
+    const settings = validateGeneration(input);
+    db.setSetting(`generation.model.${key}`, JSON.stringify(settings));
+    return settings;
+  });
+  register(channels.revealModel, 1, async (_event, [id]) => {
+    const model = await library.get(modelId(id));
+    shell.showItemInFolder(model.path);
+  });
+  register(channels.runtimeVersion, 0, () => engine.versionLabel());
+  register(channels.benchmarkHistory, 0, () => db.listBenchmarks());
+  register(channels.benchmark, 1, (_event, [id]) => maintainRuntime(async (): Promise<BenchmarkRun> => {
+    const model = await library.get(modelId(id));
+    const settings = modelDefaults(model.id);
+    const runtimeVersion = await engine.versionLabel();
+    if (closing) throw new Error('LocalLLM is closing.');
+    const message: ChatMessage = { role: 'user', content: 'Write a concise technical explanation of how rain forms. Cover evaporation, condensation, cloud droplets, and precipitation with concrete examples.' };
+    const result = await engine.chat(model.path, model.bytes, [message], () => {}, { ...settings, maxTokens: Math.min(256, settings.maxTokens) }, model.metadata?.contextLength, true);
+    const { completion } = result;
+    if (!completion.metrics || !['finished', 'length'].includes(completion.reason) || (!result.answer.trim() && !result.reasoning.trim())) {
+      throw new Error(completion.detail ?? 'The benchmark did not complete.');
+    }
+    const run: BenchmarkRun = { id: randomUUID(), modelName: model.name, quantization: model.metadata?.quantization, backend: 'CPU', runtime: runtimeVersion ?? 'Unavailable',
+      createdAt: new Date().toISOString(), threads: settings.threads, reason: completion.reason, metrics: completion.metrics };
+    db.saveBenchmark(run);
+    return run;
+  }));
   register(channels.openLink, 1, (_event, [value]) => {
     const link = safeExternalUrl(value);
     if (!link) throw new Error('Choose a valid HTTPS link without credentials or a custom port.');
@@ -277,18 +413,22 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     if (typeof value !== 'string' || value.length > 1024 ** 2) throw new Error('Text exceeds the clipboard limit.');
     clipboard.writeText(value);
   });
-  async function generate(event: IpcMainInvokeEvent, [id, history, saveTo, profileId]: unknown[], operation: ActiveGeneration): Promise<GenerationResult> {
-    const input = chatMessages(history);
+  async function generate(event: IpcMainInvokeEvent, [id, history, saveTo, profileId, , picked, original]: unknown[], operation: ActiveGeneration): Promise<GenerationResult> {
+    const input = chatMessages(history, attachments);
     const prompt = input.at(-1)!;
     const savedId = saveTo === null || saveTo === 'new' ? undefined : modelId(saveTo);
     const profile = profileId === null ? undefined : db.profiles.get(modelId(profileId));
-    const base = savedId ? db.conversations.recent(savedId) : saveTo === null ? input.slice(0, -1) : [];
-    const messages = [...base, prompt];
+    const branch = chatBranch(original);
+    if (branch && saveTo !== 'new') throw new Error('A branch must create its own conversation.');
+    prompt.attachments = picked === undefined && branch ? db.conversations.branchMessage(branch).attachments ?? [] : attachments(picked);
+    const base = branch ? db.conversations.recent(branch.conversationId, branch.userOrdinal)
+      : savedId ? db.conversations.recent(savedId) : saveTo === null ? input.slice(0, -1) : [];
+    const messages = [...base, prompt].map(({ role, content, attachments }) => ({ role, content: contextWithAttachments(content, attachments ?? []) }));
     if (profile?.instructions) messages.unshift({ role: 'system', content: profile.instructions });
     const model = await library.get(modelId(id));
     if (closing || operation.stopped) return { answer: '', reasoning: '', completion: { reason: 'stopped' } };
-    const settings = generationSettings(db.getSetting('generation'));
-    const checkpoint = saveTo === null ? undefined : db.conversations.beginExchange(savedId, model.id, prompt.content, profile?.id ?? null);
+    const settings = modelDefaults(model.id);
+    const checkpoint = saveTo === null ? undefined : db.conversations.beginExchange(savedId, model.id, prompt.content, profile?.id ?? null, prompt.attachments, branch);
     const sender = event.sender;
     const pending = { answer: '', reasoning: '' };
     const accumulated = { answer: '', reasoning: '' };
@@ -322,7 +462,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
       flush();
     }
   }
-  register(channels.generate, 5, (event, args) => {
+  register(channels.generate, 7, (event, args) => {
     if (closing || runtimeMaintenance || activeGeneration) throw new Error('Wait for the current generation or runtime operation to finish.');
     const operation: ActiveGeneration = { id: modelId(args[4]), stopped: false };
     activeGeneration = operation;
@@ -383,8 +523,8 @@ async function openWorkspace(): Promise<void> {
   });
 
   window = new BrowserWindow({
-    show: false, title: 'LocalLLM', width: 1140, height: 760, minWidth: 700, minHeight: 540,
-    backgroundColor: '#131416', autoHideMenuBar: true,
+    show: false, title: application.name, width: 1140, height: 760, minWidth: 700, minHeight: 540,
+    backgroundColor: '#09090b', autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true,
       nodeIntegration: false, webSecurity: true, webviewTag: false,
@@ -415,6 +555,7 @@ if (app.requestSingleInstanceLock()) {
     closing = true;
     activeDownload?.abort(new Error('LocalLLM is closing.'));
     activeRelocation?.abort(new Error('LocalLLM is closing.'));
+    speech.cancel();
     if (!runtime) return;
     event.preventDefault();
     if (activeGeneration) activeGeneration.stopped = true;

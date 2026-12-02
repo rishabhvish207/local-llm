@@ -1,8 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync } from 'node:fs';
-import type { GenerationCompletion, GgufMetadata, ModelInfo, Theme } from '../shared/desktop';
+import type { BenchmarkRun, GenerationCompletion, GgufMetadata, ModelInfo, Theme } from '../shared/desktop';
 import { ConversationStore, schema as conversationsSchema } from './conversations';
 import { ProfileStore, schema as profilesSchema } from './profiles';
+import { WorkspaceBackup } from './workspace-backup';
 
 export type ModelRecord = Omit<ModelInfo, 'available'>;
 
@@ -28,17 +29,22 @@ const migrations = [
   `ALTER TABLE messages ADD COLUMN reasoning TEXT;
    ALTER TABLE messages ADD COLUMN completion TEXT;
    CREATE TABLE inference_log (id INTEGER PRIMARY KEY, operation TEXT, timestamp TEXT NOT NULL, reason TEXT NOT NULL, metrics TEXT) STRICT;`,
+  `CREATE TABLE benchmarks (id TEXT PRIMARY KEY, startedAt TEXT NOT NULL, result TEXT NOT NULL) STRICT;
+   CREATE INDEX benchmarks_recent ON benchmarks(startedAt DESC);`,
+  'ALTER TABLE messages ADD COLUMN attachments TEXT;',
 ];
 
 export class WorkspaceDatabase {
   private readonly db: DatabaseSync;
   readonly conversations: ConversationStore;
   readonly profiles: ProfileStore;
+  readonly backup: WorkspaceBackup;
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
     this.conversations = new ConversationStore(this.db);
     this.profiles = new ProfileStore(this.db);
+    this.backup = new WorkspaceBackup(this.db);
     try {
       this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
@@ -83,6 +89,14 @@ export class WorkspaceDatabase {
     this.db.prepare('INSERT INTO inference_log(operation, timestamp, reason, metrics) VALUES (?, ?, ?, ?)')
       .run(operation, new Date().toISOString(), completion.reason, completion.metrics ? JSON.stringify(completion.metrics) : null);
     this.db.exec('DELETE FROM inference_log WHERE id <= (SELECT max(id) - 200 FROM inference_log)');
+  }
+
+  saveBenchmark(run: BenchmarkRun): void {
+    this.db.prepare('INSERT INTO benchmarks(id, startedAt, result) VALUES (?, ?, ?)').run(run.id, run.createdAt, JSON.stringify(run));
+  }
+
+  listBenchmarks(): BenchmarkRun[] {
+    return this.db.prepare('SELECT result FROM benchmarks ORDER BY startedAt DESC LIMIT 100').all().map(({ result }) => JSON.parse(String(result)) as BenchmarkRun);
   }
 
   getSetting(key: string): string | undefined {
