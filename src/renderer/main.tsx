@@ -473,7 +473,7 @@ function App() {
               }} onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
             }} />
-            <div className="composer-controls"><button type="button" className="icon-button" title="Attach text, Markdown or code" aria-label="Attach text, Markdown or code"
+            <div className="composer-controls"><button type="button" className="icon-button" title="Attach UTF-8 text, code, or DOCX" aria-label="Attach text or documents"
               disabled={!!busy || !!stream || pendingFiles.length >= 3} onClick={() => void pickAttachments()}><Paperclip size={16} aria-hidden /></button>
               <button type="button" className="icon-button" title={canUseVision ? 'Attach a PNG image' : 'Choose a vision model with a matching projector'} aria-label="Attach a PNG image"
                 disabled={!!busy || !!stream || !canUseVision} onClick={() => void addPicture()}><ImagePlus size={16} aria-hidden /></button>

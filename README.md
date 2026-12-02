@@ -6,7 +6,7 @@ The Windows package includes the llama.cpp CPU runtime. First-run setup measures
 
 The current package is unsigned. Windows may identify its publisher as unknown or display a SmartScreen warning.
 
-Workspace settings include global and per-model generation options. Local tools support attaching UTF-8 text and PNG images, editing in chat branches, exporting conversations, measuring CPU inference, and backing up selected workspace records. PNG input requires a compatible vision GGUF and its matching projector. Installed Windows desktop speech engines can read replies aloud and transcribe short recordings locally.
+Workspace settings include global and per-model generation options. Local tools support attaching UTF-8 text, Word document text, and PNG images, editing in chat branches, exporting conversations, measuring CPU inference, and backing up selected workspace records. PNG input requires a compatible vision GGUF and its matching projector. Installed Windows desktop speech engines can read replies aloud and transcribe short recordings locally.
 
 ## Build on Windows x64
 

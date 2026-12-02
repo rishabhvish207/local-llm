@@ -285,10 +285,10 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
   }));
   register(channels.restoreBackup, 2, (_event, [token, overwrite]) => exclusive(async () => db.backup.restore(token, overwrite)));
   register(channels.pickAttachments, 0, () => exclusive(async () => {
-    const selection = await dialog.showOpenDialog(window!, { title: 'Attach text, Markdown or code', properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
-      filters: [{ name: 'UTF-8 text and code', extensions: textExtensions }] });
+    const selection = await dialog.showOpenDialog(window!, { title: 'Attach text or documents', properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
+      filters: [{ name: 'UTF-8 text, code and Word documents', extensions: [...textExtensions, 'docx'] }] });
     if (selection.canceled) return [];
-    if (selection.filePaths.length > attachmentLimits.files) throw new Error('Select at most three text files.');
+    if (selection.filePaths.length > attachmentLimits.files) throw new Error('Select at most three files.');
     const files = await Promise.all(selection.filePaths.map(readTextAttachment));
     if (files.reduce((total, file) => total + file.bytes, 0) > attachmentLimits.totalBytes) throw new Error('Attachments may use up to 8 KiB combined.');
     for (const file of files) {

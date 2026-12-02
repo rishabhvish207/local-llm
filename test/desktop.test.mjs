@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, stat, statfs, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { crc32, deflateRawSync } from 'node:zlib';
 import { _electron } from 'playwright';
 
 async function retryTransfer(page, success, start, tries = 3) {
@@ -64,6 +65,47 @@ test('Windows executable loads the sandboxed workspace and persists SQLite setti
   }
 });
 
+function wordFixture(body) {
+  const types = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>';
+  const relation = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
+  const parts = [
+    ['[Content_Types].xml', types], ['_rels/.rels', relation], ['word/document.xml', body],
+  ];
+  const local = [];
+  const directory = [];
+  let offset = 0;
+  for (const [name, xml] of parts) {
+    const key = Buffer.from(name);
+    const contents = Buffer.from(xml);
+    const compressed = deflateRawSync(contents);
+    const checksum = crc32(contents);
+    const file = Buffer.alloc(30);
+    file.writeUInt32LE(0x04034b50);
+    file.writeUInt16LE(20, 4);
+    file.writeUInt16LE(8, 8);
+    file.writeUInt32LE(checksum, 14);
+    file.writeUInt32LE(compressed.length, 18);
+    file.writeUInt32LE(contents.length, 22);
+    file.writeUInt16LE(key.length, 26);
+    local.push(file, key, compressed);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50);
+    entry.writeUInt16LE(20, 4);
+    file.copy(entry, 6, 4, 28);
+    entry.writeUInt32LE(offset, 42);
+    directory.push(entry, key);
+    offset += file.length + key.length + compressed.length;
+  }
+  const entries = Buffer.concat(directory);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(parts.length, 8);
+  end.writeUInt16LE(parts.length, 10);
+  end.writeUInt32LE(entries.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, entries, end]);
+}
+
 const modelPath = process.env.LOCALLLM_TEST_MODEL;
 test('installed workspace tests inference, streams through the renderer, and preserves model ownership', { skip: !modelPath, timeout: 90_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), 'localllm-setup-'));
@@ -71,7 +113,7 @@ test('installed workspace tests inference, streams through the renderer, and pre
   const executablePath = resolve(process.env.LOCALLLM_EXE ?? 'release/win-unpacked/LocalLLM.exe');
   const launch = () => _electron.launch({ executablePath, args: [`--user-data-dir=${profile}`], timeout: 10_000 });
   const selectInNativeDialog = (app, path) => app.evaluate(({ dialog }, file) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: Array.isArray(file) ? file : [file] });
   }, path);
   let app = await launch();
   let copy;
@@ -283,8 +325,26 @@ test('installed workspace tests inference, streams through the renderer, and pre
     const documentPath = join(diskParent, 'report.md');
     const sourceText = '# Example report\n\nProject identifier LANTERN-74.';
     await writeFile(documentPath, sourceText, 'utf8');
-    await selectInNativeDialog(app, documentPath);
-    await page.getByRole('button', { name: 'Attach text, Markdown or code' }).click();
+    const wordPath = join(diskParent, 'notes.docx');
+    const unsafePath = join(diskParent, 'unsafe.docx');
+    const tooLargePath = join(diskParent, 'too-long.docx');
+    const wordText = 'Project name: Café & résumé.\nNext review on Tuesday.';
+    const xmlStart = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>';
+    const xmlEnd = '</w:t></w:r></w:p></w:body></w:document>';
+    await writeFile(wordPath, wordFixture(xmlStart + 'Project name: Café &amp; résumé.</w:t></w:r></w:p><w:p><w:r><w:t>Next review on Tuesday.' + xmlEnd));
+    await writeFile(unsafePath, wordFixture('<!DOCTYPE doc [<!ENTITY sample "no external lookup">]>' + xmlStart + '&sample;' + xmlEnd));
+    await writeFile(tooLargePath, wordFixture(xmlStart + 'a'.repeat(8193) + xmlEnd));
+    await selectInNativeDialog(app, unsafePath);
+    await assert.rejects(page.evaluate(() => window.localLLM.pickAttachments()), /DOCX body could not be read/);
+    await selectInNativeDialog(app, tooLargePath);
+    await assert.rejects(page.evaluate(() => window.localLLM.pickAttachments()), /more than 8 KiB of text/);
+    await selectInNativeDialog(app, join(diskParent, 'unsupported.pdf'));
+    await assert.rejects(page.evaluate(() => window.localLLM.pickAttachments()), /PDF text extraction is unavailable/);
+    await selectInNativeDialog(app, [documentPath, wordPath]);
+    await page.getByRole('button', { name: 'Attach text or documents' }).click();
+    await page.getByText(/notes\.docx/).waitFor();
+    await page.getByText(/notes\.docx/).click();
+    await page.getByText(/Next review on Tuesday\./).waitFor();
     await page.getByText(/report\.md ·/).waitFor();
     await page.getByRole('textbox', { name: 'Message' }).fill('Which identifier is listed in the attached report?');
     await page.getByRole('button', { name: 'Send' }).click();
@@ -292,9 +352,12 @@ test('installed workspace tests inference, streams through the renderer, and pre
     const original = (await page.evaluate(() => window.localLLM.chats(''))).find(({ title }) => title === 'Greeting practice');
     const originalChat = await page.evaluate((id) => window.localLLM.chat(id), original.id);
     assert.equal(originalChat.messages.at(-2).attachments[0].text, sourceText);
+    assert.equal(originalChat.messages.at(-2).attachments[1].text, wordText);
     const attachedRequest = await app.evaluate(() => globalThis.currentInferenceRequest);
     assert.match(attachedRequest.messages.at(-1).content, /report\.md/);
     assert.match(attachedRequest.messages.at(-1).content, /LANTERN-74/);
+    assert.match(attachedRequest.messages.at(-1).content, /notes\.docx/);
+    assert.match(attachedRequest.messages.at(-1).content, /Café & résumé/);
     await page.getByRole('article').filter({ hasText: 'Which identifier is listed' }).getByRole('button', { name: 'Edit and branch' }).click();
     await page.getByRole('textbox', { name: 'Message' }).fill('Summarize the attached report.');
     await page.getByRole('button', { name: 'Send' }).click();
@@ -314,6 +377,7 @@ test('installed workspace tests inference, streams through the renderer, and pre
       await page.getByText(`Conversation exported as ${format}.`, { exact: true }).waitFor();
       const exported = await readFile(file, 'utf8');
       assert.match(exported, /LANTERN-74/);
+      assert.match(exported, /Café & résumé/);
       if (format === 'JSON') assert.equal(JSON.parse(exported).version, 1);
     }
     await page.getByRole('button', { name: 'Settings', exact: true }).click();

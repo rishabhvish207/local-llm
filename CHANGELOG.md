@@ -10,6 +10,7 @@
 - Selective workspace backups with checksum verification and restore preview, plus Windows desktop voice playback.
 - Local PNG input with a verified vision model and projector, plus offline Windows desktop dictation into the message draft.
 - Optional sampling seeds in workspace defaults and per-model settings.
+- Local DOCX body text extraction with a source preview and attachment budget.
 
 ## 0.1.0 development builds
 

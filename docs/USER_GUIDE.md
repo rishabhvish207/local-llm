@@ -20,7 +20,7 @@ Adjust context, maximum output, sampling and CPU threads in **Generation default
 
 Use **Configure** in the model library to keep model-specific generation defaults. An active profile can override temperature for a chat. The storage panel reports logical file sizes and snapshots of disk capacity and availability.
 
-Use the composer’s attachment button to attach up to three UTF-8 text, Markdown, or code files totaling 8 KiB. Open each attachment to preview it before sending. The app sends its contents as reference material and saves the attached text with a saved chat. Edit and regenerate create separate saved branches. Conversations can be exported as Markdown or JSON.
+Use the composer’s attachment button to attach up to three UTF-8 text, Markdown, or code files totaling 8 KiB. Word `.docx` files up to 4 MiB can also be attached. LocalLLM extracts the main document text on Windows and counts it toward the same 8 KiB limit. PDF extraction is unavailable. Open each attachment to preview it before sending. The app sends its contents as reference material and saves the attached text with a saved chat. Edit and regenerate create separate saved branches. Conversations can be exported as Markdown or JSON.
 
 To attach a PNG image, open **Configure** for a vision GGUF in the model library, choose its matching projector, and select the vision model in the composer. Use the image picker, paste a PNG, or drop a PNG into the composer. The limit is one image per message, 2 MiB, and 2048 pixels per side. LocalLLM scales the image to at most 640 pixels on its longest side and checks whether the loaded runtime reports vision support. Saved chats retain the prepared image alongside the prompt.
 
