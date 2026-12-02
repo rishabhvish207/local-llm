@@ -33,6 +33,7 @@ interface RuntimeProcess {
   key: string;
   alias: string;
   modelPath: string;
+  projectorPath?: string;
   context: number;
   threads: number;
   exited: Promise<number | null>;
@@ -84,8 +85,8 @@ export class RuntimeManager {
     if (!(await wait())) throw new Error('The managed runtime has not exited. Retry after its process closes.');
   }
 
-  private async start(modelPath: string, bytes: number, context: number, threads: number, signal: AbortSignal): Promise<RuntimeProcess> {
-    if (this.server?.modelPath === modelPath && this.server.context === context && this.server.threads === threads && this.phase === 'ready') return this.server;
+  private async start(modelPath: string, bytes: number, context: number, threads: number, signal: AbortSignal, projectorPath?: string): Promise<RuntimeProcess> {
+    if (this.server?.modelPath === modelPath && this.server.projectorPath === projectorPath && this.server.context === context && this.server.threads === threads && this.phase === 'ready') return this.server;
     await this.stopChild();
     if (bytes + 256 * 1024 ** 2 > freemem()) throw new Error('This model may exceed available RAM. Close other applications or use a smaller GGUF.');
     await access(this.executable).catch(() => { throw new Error('The bundled CPU runtime is missing. Reinstall LocalLLM to repair it.'); });
@@ -106,11 +107,12 @@ export class RuntimeManager {
         '--host', loopback, '--port', String(port), '--model', modelPath, '--alias', alias,
         '--api-key-file', file, '--no-webui', '--no-webui-mcp-proxy', '--n-gpu-layers', '0',
         '--ctx-size', String(context), '--threads', String(threads), '--parallel', '1', '--reasoning-format', 'deepseek',
+        ...(projectorPath ? ['--mmproj', projectorPath, '--no-mmproj-offload', '--image-max-tokens', '768'] : []),
       ], {
         cwd: dirname(this.executable), windowsHide: true, stdio: 'ignore',
         env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, TEMP: process.env.TEMP, TMP: process.env.TMP },
       });
-      const owned: RuntimeProcess = { child, endpoint: `http://${loopback}:${port}`, key, alias, modelPath, context, threads,
+      const owned: RuntimeProcess = { child, endpoint: `http://${loopback}:${port}`, key, alias, modelPath, projectorPath, context, threads,
         exited: new Promise((resolve) => child.once('close', resolve)) };
       this.server = server = owned;
       child.on('error', () => { owned.failure = new Error('Windows could not start or signal the managed runtime.'); });
@@ -156,7 +158,7 @@ export class RuntimeManager {
   }
 
   private async countTokens(server: RuntimeProcess, messages: ChatMessage[], signal: AbortSignal): Promise<number> {
-    const template = await this.request(server, '/apply-template', signal, { messages });
+    const template = await this.request(server, '/apply-template', signal, { messages: messages.map(({ role, content }) => ({ role, content })) });
     if (!template.ok) throw new Error(`The model could not format this conversation (HTTP ${template.status}).`);
     const { prompt } = await template.json() as { prompt?: string };
     if (typeof prompt !== 'string') throw new Error('The runtime did not return the formatted prompt.');
@@ -167,8 +169,24 @@ export class RuntimeManager {
     return tokens.length;
   }
 
+  private async supportsVision(server: RuntimeProcess, signal: AbortSignal): Promise<boolean> {
+    const response = await this.request(server, '/props', signal);
+    if (!response.ok) return false;
+    const data = await response.json() as { modalities?: { vision?: boolean } };
+    return data.modalities?.vision === true;
+  }
+
+  async verifyProjector(modelPath: string, bytes: number, projector: { path: string; bytes: number }, settings: GenerationSettings, modelContext?: number): Promise<void> {
+    const signal = AbortSignal.timeout(180_000);
+    const server = await this.start(modelPath, bytes + projector.bytes, Math.min(settings.context, modelContext ?? settings.context), settings.threads, signal, projector.path);
+    if (!(await this.supportsVision(server, signal))) {
+      await this.stopChild();
+      throw new Error('The model and projector did not expose a vision-capable runtime. Use the matching projector for this model.');
+    }
+  }
+
   async chat(modelPath: string, modelBytes: number, messages: ChatMessage[], onUpdate: (event: GenerationUpdate) => void,
-    settings: GenerationSettings = generationDefaults, modelContext?: number, benchmark = false): Promise<InferenceResult> {
+    settings: GenerationSettings = generationDefaults, modelContext?: number, benchmark = false, projector?: { path: string; bytes: number }): Promise<InferenceResult> {
     if (this.operation) throw new Error('Wait for the current generation or stop it first.');
     const controller = new AbortController();
     this.operation = controller;
@@ -192,24 +210,28 @@ export class RuntimeManager {
     try {
       const context = Math.min(settings.context, modelContext ?? settings.context);
       onUpdate({ type: 'status', stage: 'loading' });
-      server = await this.start(modelPath, modelBytes, context, settings.threads, controller.signal);
+      server = await this.start(modelPath, modelBytes + (projector?.bytes ?? 0), context, settings.threads, controller.signal, projector?.path);
       const signal = AbortSignal.any([controller.signal, inactivity.signal]);
       watchActivity();
       onUpdate({ type: 'status', stage: 'budgeting' });
+      if (messages.some(({ images }) => images?.length) && (!projector || !(await this.supportsVision(server, signal)))) {
+        throw new Error('Image input requires a verified vision model and its matching projector.');
+      }
       const system = messages[0]?.role === 'system' ? messages.slice(0, 1) : [];
       const turns = messages.slice(system.length);
       const maxTokens = Math.min(settings.maxTokens, context - 96);
       let omittedTurns = 0;
       let candidate = [...system, ...turns];
       let inputTokens = await this.countTokens(server, candidate, signal);
-      while (inputTokens + maxTokens + 8 > context && turns.length > 1) {
+      const visualReserve = () => candidate.reduce((total, message) => total + (message.images?.length ?? 0) * 768, 0);
+      while (inputTokens + visualReserve() + maxTokens + 8 > context && turns.length > 1) {
         const removed = turns[1]?.role === 'assistant' ? 2 : 1;
         turns.splice(0, removed);
         omittedTurns++;
         candidate = [...system, ...turns];
         inputTokens = await this.countTokens(server, candidate, signal);
       }
-      const budget = Math.min(maxTokens, context - inputTokens - 8);
+      const budget = Math.min(maxTokens, context - inputTokens - visualReserve() - 8);
       if (budget < 16) throw new Error('The prompt and profile exceed the context window. Shorten the message or increase the context size.');
       Object.assign(metrics, { omittedTurns, inputTokens, context });
       onUpdate({ type: 'metrics', metrics: { ...metrics } });
@@ -217,8 +239,11 @@ export class RuntimeManager {
       const generationStarted = performance.now();
       watchActivity();
       const response = await this.request(server, '/v1/chat/completions', signal, {
-        model: server.alias, messages: candidate, stream: true, stream_options: { include_usage: true },
+        model: server.alias, messages: candidate.map(({ role, content, images }) => ({ role, content: images?.length
+          ? [{ type: 'text', text: content }, ...images.map(({ dataUrl }) => ({ type: 'image_url', image_url: { url: dataUrl } }))] : content })),
+        stream: true, stream_options: { include_usage: true },
         max_tokens: budget, temperature: settings.temperature, top_p: settings.topP, top_k: settings.topK,
+        ...(settings.seed === undefined ? {} : { seed: settings.seed }),
         ...(benchmark ? { cache_prompt: false, seed: 12345, timings_per_token: true } : {}),
       });
       if (!response.ok || !response.body) throw new Error(`The model could not generate a response (HTTP ${response.status}).`);

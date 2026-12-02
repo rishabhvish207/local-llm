@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { ChatBranch, ChatMessage, Conversation, ConversationSummary, InferenceResult, TextAttachment } from '../shared/desktop';
+import type { ChatBranch, ChatMessage, Conversation, ConversationSummary, ImageAttachment, InferenceResult, TextAttachment } from '../shared/desktop';
 
 export const schema = `CREATE TABLE conversations (
   id TEXT PRIMARY KEY,
@@ -20,11 +20,12 @@ CREATE INDEX conversations_sort ON conversations(pinned DESC, updatedAt DESC);`;
 
 type ConversationRow = Omit<ConversationSummary, 'pinned'> & { pinned: number };
 const serialized = (row: ConversationRow): ConversationSummary => ({ ...row, pinned: row.pinned !== 0 });
-interface MessageRow { role: ChatMessage['role']; content: string; ordinal: number; reasoning: string | null; completion: string | null; attachments: string | null }
+interface MessageRow { role: ChatMessage['role']; content: string; ordinal: number; reasoning: string | null; completion: string | null; attachments: string | null; images: string | null }
 
-function message({ role, content, ordinal, reasoning, completion, attachments }: MessageRow): ChatMessage {
+function message({ role, content, ordinal, reasoning, completion, attachments, images }: MessageRow): ChatMessage {
   return { role, content, ordinal, ...(reasoning ? { reasoning } : {}), ...(completion ? { generation: JSON.parse(completion) } : {}),
     ...(attachments ? { attachments: JSON.parse(attachments) as TextAttachment[] } : {}),
+    ...(images ? { images: JSON.parse(images) as ImageAttachment[] } : {}),
   };
 }
 
@@ -46,26 +47,40 @@ export class ConversationStore {
 
   open(id: string): Conversation {
     const header = this.header(id);
-    const rows = this.db.prepare(`SELECT ordinal, role, content, reasoning, completion, attachments FROM messages
-      WHERE conversationId=? ORDER BY ordinal DESC LIMIT 400`).all(id) as unknown as MessageRow[];
-    return { ...header, messages: rows.reverse().map(message) };
+    const rows = this.db.prepare(`SELECT ordinal, role, content, reasoning, completion, attachments, images FROM messages
+      WHERE conversationId=? ORDER BY ordinal DESC LIMIT 400`);
+    const messages: ChatMessage[] = [];
+    let size = 0;
+    for (const entry of rows.iterate(id)) {
+      const row = entry as unknown as MessageRow;
+      size += row.content.length + (row.images?.length ?? 0) + (row.reasoning?.length ?? 0) + (row.attachments?.length ?? 0);
+      if (messages.length >= 2 && messages.length % 2 === 0 && size > 16 * 1024 ** 2) break;
+      messages.push(message(row));
+    }
+    return { ...header, messages: messages.reverse() };
   }
 
   recent(id: string, before = Number.MAX_SAFE_INTEGER): ChatMessage[] {
     this.header(id);
-    const rows = this.db.prepare('SELECT ordinal, role, content, attachments FROM messages WHERE conversationId=? AND ordinal<? ORDER BY ordinal DESC LIMIT 38').all(id, before) as unknown as MessageRow[];
+    const rows = this.db.prepare('SELECT ordinal, role, content, attachments, images FROM messages WHERE conversationId=? AND ordinal<? ORDER BY ordinal DESC LIMIT 38').iterate(id, before);
     const messages: ChatMessage[] = [];
-    for (let i = 0; i + 1 < rows.length; i += 2) {
-      const assistant = rows[i];
-      const user = rows[i + 1];
-      if (assistant?.role === 'assistant' && assistant.content.trim() && user?.role === 'user') messages.unshift(message(user), message(assistant));
+    let assistant: MessageRow | undefined;
+    let size = 0;
+    for (const entry of rows) {
+      const row = entry as unknown as MessageRow;
+      if (row.role === 'assistant') { assistant = row; continue; }
+      if (row.role !== 'user' || !assistant?.content.trim()) continue;
+      size += row.content.length + (row.images?.length ?? 0) + (row.attachments?.length ?? 0) + assistant.content.length;
+      if (size > 8 * 1024 ** 2) break;
+      messages.unshift(message(row), message(assistant));
+      assistant = undefined;
     }
     return messages;
   }
 
   branchMessage(branch: ChatBranch): ChatMessage {
     this.header(branch.conversationId);
-    const row = this.db.prepare("SELECT ordinal, role, content, attachments FROM messages WHERE conversationId=? AND ordinal=? AND role='user'")
+    const row = this.db.prepare("SELECT ordinal, role, content, attachments, images FROM messages WHERE conversationId=? AND ordinal=? AND role='user'")
       .get(branch.conversationId, branch.userOrdinal) as unknown as MessageRow | undefined;
     if (!row) throw new Error('The user message for this branch is unavailable.');
     return message(row);
@@ -73,7 +88,7 @@ export class ConversationStore {
 
   export(id: string): Conversation {
     const header = this.header(id);
-    const rows = this.db.prepare('SELECT ordinal, role, content, reasoning, completion, attachments FROM messages WHERE conversationId=? ORDER BY ordinal');
+    const rows = this.db.prepare('SELECT ordinal, role, content, reasoning, completion, attachments, images FROM messages WHERE conversationId=? ORDER BY ordinal');
     const messages: ChatMessage[] = [];
     let size = 0;
     for (const row of rows.iterate(id)) {
@@ -89,8 +104,8 @@ export class ConversationStore {
     return this.appendExchange(existingId, modelId, prompt, answer, profileId).conversation;
   }
 
-  beginExchange(existingId: string | undefined, modelId: string, prompt: string, profileId: string | null, attachments: TextAttachment[] = [], branch?: ChatBranch) {
-    return this.appendExchange(existingId, modelId, prompt, '', profileId, '{"reason":"interrupted"}', attachments, branch);
+  beginExchange(existingId: string | undefined, modelId: string, prompt: string, profileId: string | null, attachments: TextAttachment[] = [], branch?: ChatBranch, images: ImageAttachment[] = []) {
+    return this.appendExchange(existingId, modelId, prompt, '', profileId, '{"reason":"interrupted"}', attachments, branch, images);
   }
 
   updateExchange(id: string, ordinal: number, result: InferenceResult): void {
@@ -99,7 +114,7 @@ export class ConversationStore {
   }
 
   private appendExchange(existingId: string | undefined, modelId: string, prompt: string, answer: string, profileId: string | null, completion: string | null = null,
-    attachments: TextAttachment[] = [], branch?: ChatBranch) {
+    attachments: TextAttachment[] = [], branch?: ChatBranch, images: ImageAttachment[] = []) {
     const id = existingId ?? randomUUID();
     const date = new Date().toISOString();
     this.db.exec('BEGIN IMMEDIATE');
@@ -112,15 +127,15 @@ export class ConversationStore {
         this.db.prepare('INSERT INTO conversations (id, title, modelId, updatedAt, profileId) VALUES (?, ?, ?, ?, ?)').run(id, title, modelId, date, profileId);
         if (branch) {
           this.branchMessage(branch);
-          this.db.prepare(`INSERT INTO messages (conversationId, ordinal, role, content, reasoning, completion, attachments)
-            SELECT ?, ordinal, role, content, reasoning, completion, attachments FROM messages WHERE conversationId=? AND ordinal<?`)
+          this.db.prepare(`INSERT INTO messages (conversationId, ordinal, role, content, reasoning, completion, attachments, images)
+            SELECT ?, ordinal, role, content, reasoning, completion, attachments, images FROM messages WHERE conversationId=? AND ordinal<?`)
             .run(id, branch.conversationId, branch.userOrdinal);
         }
       }
       const next = Number(this.db.prepare('SELECT coalesce(max(ordinal), 0) + 1 AS next FROM messages WHERE conversationId=?').get(id)?.next);
-      const append = this.db.prepare('INSERT INTO messages (conversationId, ordinal, role, content, completion, attachments) VALUES (?, ?, ?, ?, ?, ?)');
-      append.run(id, next, 'user', prompt, null, attachments.length ? JSON.stringify(attachments) : null);
-      append.run(id, next + 1, 'assistant', answer, completion, null);
+      const append = this.db.prepare('INSERT INTO messages (conversationId, ordinal, role, content, completion, attachments, images) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      append.run(id, next, 'user', prompt, null, attachments.length ? JSON.stringify(attachments) : null, images.length ? JSON.stringify(images) : null);
+      append.run(id, next + 1, 'assistant', answer, completion, null, null);
       this.db.exec('COMMIT');
       return { conversation: this.header(id), ordinal: next + 1 };
     } catch (error) {

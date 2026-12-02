@@ -16,6 +16,7 @@ export function validateGeneration(value: unknown, threadLimit = Math.min(64, Ma
   return {
     context, maxTokens: number('maxTokens', 16, Math.min(8192, context - 128)), threads: number('threads', 1, threadLimit),
     temperature: number('temperature', 0, 2, false), topP: number('topP', 0.01, 1, false), topK: number('topK', 0, 200),
+    ...(fields.seed === undefined ? {} : { seed: number('seed', 0, 4_294_967_294) }),
   };
 }
 

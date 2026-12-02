@@ -31,6 +31,15 @@ export const channels = {
   saveVoice: 'workspace:save-voice',
   speak: 'workspace:speak',
   cancelVoice: 'workspace:cancel-voice',
+  recognizers: 'workspace:recognizers',
+  microphoneLease: 'workspace:microphone-lease',
+  releaseMicrophone: 'workspace:release-microphone',
+  transcribe: 'workspace:transcribe-audio',
+  cancelDictation: 'workspace:cancel-dictation',
+  pickImage: 'workspace:pick-image',
+  importImage: 'workspace:import-image',
+  pairProjector: 'workspace:pair-projector',
+  unpairProjector: 'workspace:unpair-projector',
   download: 'workspace:download-starter',
   cancelDownload: 'workspace:cancel-download',
   downloadProgress: 'workspace:download-progress',
@@ -82,9 +91,11 @@ export interface ChatMessage {
   generation?: GenerationCompletion;
   ordinal?: number;
   attachments?: TextAttachment[];
+  images?: ImageAttachment[];
 }
 
 export interface TextAttachment { id: string; name: string; bytes: number; text: string }
+export interface ImageAttachment { id: string; name: string; bytes: number; width: number; height: number; dataUrl: string }
 export interface ChatBranch { conversationId: string; userOrdinal: number }
 
 export const backupSections = ['chats', 'profiles', 'settings', 'benchmarks'] as const;
@@ -102,6 +113,7 @@ export interface BackupPreview {
 
 export interface VoiceInfo { name: string; culture: string }
 export interface VoiceSettings { voice: string | null; rate: number }
+export interface DesktopRecognizer { id: string; name: string; culture: string }
 
 export interface GenerationSettings {
   context: number;
@@ -110,6 +122,7 @@ export interface GenerationSettings {
   temperature: number;
   topP: number;
   topK: number;
+  seed?: number;
 }
 
 export const generationDefaults: GenerationSettings = {
@@ -168,6 +181,7 @@ export interface LibraryUsage {
   partialBytes: number;
   sidecarBytes: number;
   externalBytes: number;
+  projectorBytes: number;
 }
 
 export interface LibraryStatus {
@@ -203,6 +217,7 @@ export interface ModelInfo {
   ggufVersion: number;
   origin?: string | null;
   metadata?: GgufMetadata;
+  vision?: { projector: string; bytes: number; available: boolean };
   available: boolean;
 }
 
@@ -259,7 +274,7 @@ export interface DesktopApi {
   importModel(source: ModelInfo['source']): Promise<ModelInfo | undefined>;
   removeModel(id: string): Promise<ModelRemoval | undefined>;
   finishSetup(modelId?: string): Promise<void>;
-  generate(modelId: string, messages: ChatMessage[], saveTo: string | null, profileId: string | null, operationId: string, attachments?: string[], branch?: ChatBranch): Promise<GenerationResult>;
+  generate(modelId: string, messages: ChatMessage[], saveTo: string | null, profileId: string | null, operationId: string, attachments?: string[], branch?: ChatBranch, imageId?: string | null): Promise<GenerationResult>;
   cancel(operationId?: string): Promise<void>;
   onDelta(listener: (event: GenerationEvent) => void): () => void;
   generationSettings(): Promise<GenerationSettings>;
@@ -279,6 +294,15 @@ export interface DesktopApi {
   saveVoice(settings: VoiceSettings): Promise<void>;
   speak(value: string): Promise<Uint8Array>;
   cancelVoice(): Promise<void>;
+  recognizers(): Promise<DesktopRecognizer[]>;
+  microphoneLease(): Promise<string>;
+  releaseMicrophone(token: string): Promise<void>;
+  transcribe(wave: Uint8Array, recognizerId: string): Promise<string>;
+  cancelDictation(): Promise<void>;
+  pickImage(): Promise<ImageAttachment | undefined>;
+  importImage(bytes: Uint8Array, name: string): Promise<ImageAttachment>;
+  pairProjector(id: string): Promise<boolean>;
+  unpairProjector(id: string): Promise<void>;
   openLink(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
   downloadStarter(): Promise<ModelInfo>;

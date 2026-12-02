@@ -18,6 +18,8 @@ export function ChatBubble({ message, streaming = false, recover, edit, regenera
     {message.role === 'assistant' ? <Markdown content={message.content} streaming={streaming} /> : <p className="prompt-text">{message.content}</p>}
     {!!message.attachments?.length && <div className="attachment-list">{message.attachments.map((file) => <details key={file.id}>
       <summary>{file.name}</summary><pre>{file.text}</pre></details>)}</div>}
+    {message.images?.map((image) => <figure className="message-image" key={image.id}><img src={image.dataUrl} alt={image.name} />
+      <figcaption>{image.name} · {image.width} × {image.height}</figcaption></figure>)}
     {generation && <div className="generation-outcome" role={generation.reason === 'failed' || generation.reason === 'timeout' ? 'alert' : 'status'}>
       <span>{labels[generation.reason]}</span>
       {generation.detail && <span>{generation.detail}</span>}

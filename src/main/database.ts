@@ -32,6 +32,7 @@ const migrations = [
   `CREATE TABLE benchmarks (id TEXT PRIMARY KEY, startedAt TEXT NOT NULL, result TEXT NOT NULL) STRICT;
    CREATE INDEX benchmarks_recent ON benchmarks(startedAt DESC);`,
   'ALTER TABLE messages ADD COLUMN attachments TEXT;',
+  'ALTER TABLE messages ADD COLUMN images TEXT;',
 ];
 
 export class WorkspaceDatabase {

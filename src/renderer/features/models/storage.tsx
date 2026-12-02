@@ -21,6 +21,7 @@ export function StorageOverview({ library }: { library?: LibraryStatus }) {
           <div><dt>Incomplete files</dt><dd>{capacity(usage.partialBytes)}</dd></div>
           <div><dt>Download metadata</dt><dd>{capacity(usage.sidecarBytes)}</dd></div>
           <div><dt>External references</dt><dd>{capacity(usage.externalBytes)}</dd></div>
+          <div><dt>External vision projectors</dt><dd>{capacity(usage.projectorBytes)}</dd></div>
         </>}
       </dl>
       {usage ? <p className="muted">File sizes are logical bytes. External references are listed separately from files managed by {application.name}.</p>

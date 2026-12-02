@@ -83,6 +83,25 @@ function checkedMessage(input: unknown): Row {
   const completion = row.completion === null ? null : text(row.completion, 16_384);
   if (completion && !reasons.has(String(record(JSON.parse(completion)).reason))) throw new Error('A completion status is invalid.');
   const attachments = row.attachments === null ? null : text(row.attachments, 65_536);
+  const images = row.images == null ? null : text(row.images, 3 * 1024 ** 2);
+  if (images) {
+    const list = JSON.parse(images) as unknown;
+    if (!Array.isArray(list) || list.length > 1) throw new Error('The backup contains invalid image attachments.');
+    for (const input of list) {
+      const image = record(input);
+      id(image.id);
+      const url = text(image.dataUrl, 3 * 1024 ** 2);
+      const name = text(image.name, 200);
+      const width = ordinal(image.width);
+      const height = ordinal(image.height);
+      if (!name || /[/\\:\u0000-\u001f]|^\.{1,2}$/.test(name) || width > 640 || height > 640 || !/^data:image\/png;base64,[a-z0-9+/=]+$/i.test(url)) throw new Error('The backup contains an unsafe image.');
+      const data = Buffer.from(url.slice(22), 'base64');
+      if (data.byteLength !== image.bytes || data.byteLength < 32 || data.byteLength > 2 * 1024 ** 2 ||
+        !data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) || data.readUInt32BE(16) !== width || data.readUInt32BE(20) !== height) {
+        throw new Error('A backup image does not match its declared dimensions.');
+      }
+    }
+  }
   if (attachments) {
     const files = JSON.parse(attachments) as unknown;
     if (!Array.isArray(files) || files.length > 3) throw new Error('The backup contains invalid attachments.');
@@ -96,7 +115,7 @@ function checkedMessage(input: unknown): Row {
     }
   }
   return { conversationId: id(row.conversationId), ordinal: ordinal(row.ordinal), role: row.role, content: text(row.content, 2 * 1024 ** 2),
-    reasoning: row.reasoning === null ? null : text(row.reasoning, 2 * 1024 ** 2), completion, attachments };
+    reasoning: row.reasoning === null ? null : text(row.reasoning, 2 * 1024 ** 2), completion, attachments, images };
 }
 
 function checkedBenchmark(input: unknown): Row {
@@ -164,7 +183,7 @@ export class WorkspaceBackup {
       settings: rows('settings', "SELECT key, value FROM settings WHERE key IN ('theme', 'generation')"),
       profiles: rows('profiles', 'SELECT id, name, instructions, modelId, temperature FROM profiles'),
       chats: rows('chats', 'SELECT id, title, modelId, profileId, pinned, updatedAt FROM conversations'),
-      messages: rows('chats', 'SELECT conversationId, ordinal, role, content, reasoning, completion, attachments FROM messages'),
+      messages: rows('chats', 'SELECT conversationId, ordinal, role, content, reasoning, completion, attachments, images FROM messages'),
       benchmarks: rows('benchmarks', 'SELECT id, startedAt, result FROM benchmarks'),
     };
     const payload = JSON.stringify(data);
@@ -197,7 +216,7 @@ export class WorkspaceBackup {
       const chats = new Map<string, string>();
       const saveProfile = this.db.prepare('INSERT INTO profiles (id, name, instructions, modelId, temperature) VALUES (?, ?, ?, ?, ?)');
       const saveChat = this.db.prepare('INSERT INTO conversations (id, title, modelId, profileId, pinned, updatedAt) VALUES (?, ?, ?, ?, ?, ?)');
-      const saveMessage = this.db.prepare('INSERT INTO messages (conversationId, ordinal, role, content, reasoning, completion, attachments) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      const saveMessage = this.db.prepare('INSERT INTO messages (conversationId, ordinal, role, content, reasoning, completion, attachments, images) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
       const saveRun = this.db.prepare('INSERT INTO benchmarks (id, startedAt, result) VALUES (?, ?, ?)');
       const labelled = (name: unknown, size: number) => `${String(name).slice(0, size - 11)} (restored)`;
       for (const row of payload.profiles) {
@@ -212,7 +231,7 @@ export class WorkspaceBackup {
         saveChat.run(target, labelled(row.title, 100), models.has(row.modelId) ? String(row.modelId) : null,
           profiles.get(oldProfile) ?? (knownProfiles.has(oldProfile) ? oldProfile : null), Number(row.pinned), String(row.updatedAt));
       }
-      for (const row of payload.messages) saveMessage.run(chats.get(String(row.conversationId))!, Number(row.ordinal), String(row.role), String(row.content), row.reasoning ?? null, row.completion ?? null, row.attachments ?? null);
+      for (const row of payload.messages) saveMessage.run(chats.get(String(row.conversationId))!, Number(row.ordinal), String(row.role), String(row.content), row.reasoning ?? null, row.completion ?? null, row.attachments ?? null, row.images ?? null);
       for (const row of payload.benchmarks) {
         const target = randomUUID();
         const result = { ...JSON.parse(String(row.result)), id: target };

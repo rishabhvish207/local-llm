@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Aperture, ArrowLeft, Cpu, Database, Folder, Gauge, HardDrive, MessageSquare, PanelLeft, Paperclip, Send, Settings2, ShieldCheck, Square, UserRound, X } from 'lucide-react';
+import { Aperture, ArrowLeft, Cpu, Database, Folder, Gauge, HardDrive, ImagePlus, MessageSquare, Mic, PanelLeft, Paperclip, Send, Settings2, ShieldCheck, Square, UserRound, X } from 'lucide-react';
 import { starterModel } from '../shared/desktop';
-import type { CatalogFiles, CatalogSearch, ChatMessage, ConversationSummary, DesktopApi, DesktopStatus, DiskSpace, DownloadProgress, GenerationMetrics, Profile, ProfileInput, SetupStatus, TextAttachment, Theme } from '../shared/desktop';
+import type { CatalogFiles, CatalogSearch, ChatMessage, ConversationSummary, DesktopApi, DesktopRecognizer, DesktopStatus, DiskSpace, DownloadProgress, GenerationMetrics, ImageAttachment, Profile, ProfileInput, SetupStatus, TextAttachment, Theme } from '../shared/desktop';
 import { ChatBubble } from './features/chat/message';
 import { GenerationPanel } from './features/settings/generation';
 import { StorageOverview, capacity } from './features/models/storage';
@@ -10,6 +10,7 @@ import { Benchmarks } from './features/benchmarks/panel';
 import { About } from './features/about/panel';
 import { Backups } from './features/settings/backups';
 import { useVoicePlayback, VoicePanel } from './features/settings/voice';
+import { useDictation } from './features/chat/dictation';
 import { application } from '../shared/branding';
 import './styles.css';
 
@@ -40,7 +41,11 @@ function App() {
   const chatScroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [draft, setDraft] = useState('');
+  const dictation = useDictation((text) => setDraft((current) => `${current}${current && !/\s$/.test(current) ? ' ' : ''}${text}`.slice(0, 16000)));
+  const [recognizers, setRecognizers] = useState<DesktopRecognizer[]>([]);
+  const [recognizerId, setRecognizerId] = useState('');
   const [pendingFiles, setPendingFiles] = useState<TextAttachment[]>([]);
+  const [picture, setPicture] = useState<ImageAttachment>();
   const [editing, setEditing] = useState<number>();
   const composerField = useRef<HTMLTextAreaElement>(null);
   const [progress, setProgress] = useState<DownloadProgress>();
@@ -54,9 +59,15 @@ function App() {
   const [configuration, setConfiguration] = useState<string>();
   const modelId = setup?.models.some((model) => model.id === selected && model.available) ? selected
     : (setup?.verifiedModel ?? setup?.models.find((model) => model.available)?.id ?? '');
+  const canUseVision = setup?.models.find((model) => model.id === modelId)?.vision?.available === true;
 
   useEffect(() => {
     void window.localLLM.voiceOptions().then(({ voices }) => setCanSpeak(voices.length > 0), () => undefined);
+    void window.localLLM.recognizers().then((options) => {
+      setRecognizers(options);
+      const local = options.find(({ culture }) => culture === navigator.language) ?? options[0];
+      if (local) setRecognizerId(local.id);
+    }, () => undefined);
     void Promise.all([window.localLLM.status(), window.localLLM.setup(), window.localLLM.chats(''), window.localLLM.profiles()]).then(([system, initial, chats, savedProfiles]) => {
       setStatus(system);
       setSetup(initial);
@@ -107,6 +118,7 @@ function App() {
   async function refreshProfiles() { setProfiles(await window.localLLM.profiles()); }
 
   function newChat(isTemporary: boolean) {
+    if (dictation.phase !== 'idle') dictation.cancel();
     setSavedChat(undefined);
     setTemporary(isTemporary);
     setMessages([]);
@@ -114,12 +126,14 @@ function App() {
     follow.current = true;
     setDraft('');
     setPendingFiles([]);
+    setPicture(undefined);
     setEditing(undefined);
     setRename(undefined);
     setError('');
   }
 
   function openChat(id: string) { return run('Opening chat', async () => {
+    if (dictation.phase !== 'idle') dictation.cancel();
     const { messages, ...chat } = await window.localLLM.chat(id);
     setMessages(messages);
     setSavedChat(chat);
@@ -128,11 +142,13 @@ function App() {
     setTemporary(false);
     setDraft('');
     setPendingFiles([]);
+    setPicture(undefined);
     setEditing(undefined);
     setRename(undefined);
   }); }
 
   function navigate(destination: View) {
+    if (dictation.phase !== 'idle') dictation.cancel();
     setError('');
     setNotice('');
     setView(destination);
@@ -145,26 +161,36 @@ function App() {
     setPendingFiles(combined);
   }); }
 
+  function addPicture(file?: File) { return run('Preparing image', async () => {
+    if (!canUseVision) throw new Error('Choose a model with a verified vision projector to attach an image.');
+    if (file && file.size > 2 * 1024 ** 2) throw new Error('Choose a PNG image no larger than 2 MiB.');
+    const selected = file ? await window.localLLM.importImage(new Uint8Array(await file.arrayBuffer()), file.name || 'Pasted image.png') : await window.localLLM.pickImage();
+    if (selected) setPicture(selected);
+  }); }
+
   function beginEdit(index: number) {
     const message = messages[index];
     if (!message || message.role !== 'user') return;
     setDraft(message.content);
     setEditing(index);
     setPendingFiles([]);
+    setPicture(undefined);
     composerField.current?.focus();
   }
 
   async function send(override?: string, forkIndex = override ? undefined : editing) {
     const prompt = (override ?? draft).trim();
-    if (!prompt || !modelId || busy || activeStream.current) return;
+    if (!prompt || !modelId || busy || activeStream.current || dictation.phase !== 'idle' || (picture && !canUseVision)) return;
     const operation = { id: crypto.randomUUID(), answer: '', reasoning: '' };
     activeStream.current = operation;
     const original = forkIndex === undefined ? undefined : messages[forkIndex];
     const branch = savedChat && original?.ordinal ? { conversationId: savedChat.id, userOrdinal: original.ordinal } : undefined;
     const selectedFiles = override ? [] : pendingFiles;
     const files = selectedFiles.length ? selectedFiles : original?.attachments ?? [];
-    const context: ChatMessage[] = [...(forkIndex === undefined ? messages : messages.slice(0, forkIndex)), { role: 'user', content: prompt, attachments: files }];
-    if (!override) { setDraft(''); setPendingFiles([]); }
+    const selectedImage = override ? undefined : picture;
+    const pictures = selectedImage ? [selectedImage] : original?.images ?? [];
+    const context: ChatMessage[] = [...(forkIndex === undefined ? messages : messages.slice(0, forkIndex)), { role: 'user', content: prompt, attachments: files, images: pictures }];
+    if (!override) { setDraft(''); setPendingFiles([]); setPicture(undefined); }
     setError('');
     follow.current = true;
     setMessages(context);
@@ -173,10 +199,11 @@ function App() {
       const input: ChatMessage[] = temporary ? context.slice(-39).filter((message) => message.content.trim()) : [{ role: 'user', content: prompt }];
       const activeProfile = profiles.find(({ id }) => id === profileId);
       const picked = branch && !selectedFiles.length ? undefined : files.map((file) => file.id);
-      const result = await window.localLLM.generate(modelId, input, temporary ? null : branch ? 'new' : savedChat?.id ?? 'new', activeProfile?.id ?? null, operation.id, picked, branch);
+      const imageId = branch && !selectedImage ? undefined : pictures[0]?.id ?? null;
+      const result = await window.localLLM.generate(modelId, input, temporary ? null : branch ? 'new' : savedChat?.id ?? 'new', activeProfile?.id ?? null, operation.id, picked, branch, imageId);
       if (!temporary && !result.conversation && result.completion.reason === 'stopped') {
         setMessages(messages);
-        if (!override) { setDraft((current) => current || prompt); setPendingFiles(selectedFiles); }
+        if (!override) { setDraft((current) => current || prompt); setPendingFiles(selectedFiles); setPicture(selectedImage); }
       } else {
         setMessages([...context, { role: 'assistant', content: result.answer, reasoning: result.reasoning, generation: result.completion }]);
       }
@@ -190,7 +217,7 @@ function App() {
       if (branch && !operation.answer && !operation.reasoning) setMessages(messages);
       else setMessages([...context, { role: 'assistant', content: operation.answer, reasoning: operation.reasoning,
         generation: { reason: 'failed', detail: error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : 'Generation failed.' } }]);
-      if (!override && !operation.answer && !operation.reasoning) { setDraft((current) => current || prompt); setPendingFiles(selectedFiles); }
+      if (!override && !operation.answer && !operation.reasoning) { setDraft((current) => current || prompt); setPendingFiles(selectedFiles); setPicture(selectedImage); }
     } finally {
       activeStream.current = null;
       setStream(undefined);
@@ -331,10 +358,17 @@ function App() {
           {setup.models.map((model) => <article className="model-row" key={model.id}>
             <div><h3>{model.name}</h3><p className="muted">{model.source === 'copy' ? 'Managed copy' : 'External reference'} · {fileSize(model.bytes)} · GGUF v{model.ggufVersion}{!model.available && ' · File unavailable'}</p><p className="path">{model.path}</p>
               {(model.metadata?.architecture || model.metadata?.quantization || model.metadata?.contextLength) && <p className="muted">{[model.metadata.architecture, model.metadata.quantization, model.metadata.contextLength ? `${model.metadata.contextLength.toLocaleString()} model context` : undefined].filter(Boolean).join(' · ')}</p>}
+              {model.vision && <p className="muted">{model.vision.available ? 'Vision verified · external GGUF projector' : 'Paired projector unavailable'}</p>}
               {model.origin && <p className="path">Source: {model.origin}</p>}</div>
             <div className="chat-actions model-actions">
               {model.available && <><button type="button" className="secondary" disabled={!!stream || !!busy} aria-label={`Chat with ${model.name}`} onClick={() => { newChat(false); setSelected(model.id); navigate('chat'); }}>Chat</button>
                 <button type="button" className="secondary" aria-label={`Configure ${model.name}`} disabled={!!busy} onClick={() => setConfiguration(configuration === model.id ? undefined : model.id)}>Configure</button>
+                <button type="button" className="quiet" aria-label={`Pair projector for ${model.name}`} disabled={!!busy || !!stream} onClick={() => void run('Verifying vision projector', async () => {
+                  if (await window.localLLM.pairProjector(model.id)) { await refresh(); setNotice('Vision projector verified.'); }
+                })}>{model.vision ? 'Change projector' : 'Pair projector'}</button>
+                {model.vision && <button type="button" className="quiet" disabled={!!busy || !!stream} onClick={() => void run('Unpairing projector', async () => {
+                  await window.localLLM.unpairProjector(model.id); await refresh();
+                })}>Unpair projector</button>}
                 <button type="button" className="quiet" aria-label={`Show ${model.name} in Explorer`} disabled={!!busy} onClick={() => void run('Opening Explorer', () => window.localLLM.revealModel(model.id))}>Show in Explorer</button></>}
               <button className="secondary" aria-label={`Remove ${model.name}`} disabled={!!busy || !!stream} onClick={() => void run('Removing model', async () => {
                 const result = await window.localLLM.removeModel(model.id);
@@ -414,19 +448,37 @@ function App() {
             } : undefined} />)}
             {stream && (stream.answer || stream.reasoning) && <ChatBubble message={{ role: 'assistant', content: stream.answer, reasoning: stream.reasoning }} streaming />}
           </section></div>
-          <div className="composer-wrap"><form className="composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+          <div className="composer-wrap"><form className="composer" onSubmit={(event) => { event.preventDefault(); void send(); }}
+            onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+            onDrop={(event) => {
+              if (!event.dataTransfer.files.length) return;
+              event.preventDefault();
+              if (!busy && !stream) void addPicture(event.dataTransfer.files[0]);
+            }}>
             {editing !== undefined && <div className="composer-edit">{savedChat ? 'Editing in a new branch' : 'Editing the temporary conversation'}
               <button type="button" className="quiet" onClick={() => setEditing(undefined)}>Cancel edit</button></div>}
             {!!pendingFiles.length && <div className="attachment-list composer-attachments">{pendingFiles.map((file) => <div key={file.id}>
               <details><summary>{file.name} · {capacity(file.bytes)}</summary><pre>{file.text}</pre></details>
               <button className="icon-button" type="button" aria-label={`Remove attachment ${file.name}`} onClick={() => setPendingFiles(pendingFiles.filter(({ id }) => id !== file.id))}><X size={14} aria-hidden /></button>
             </div>)}</div>}
+            {picture && <div className="picture-preview"><img src={picture.dataUrl} alt={picture.name} />
+              <span>{picture.name} · {picture.width} × {picture.height}</span><button className="icon-button" type="button" aria-label="Remove image" onClick={() => setPicture(undefined)}><X size={14} aria-hidden /></button></div>}
+            {picture && !canUseVision && <p className="notice composer-status">Choose a vision-ready model or remove the image.</p>}
             <label className="sr-only" htmlFor="message">Message</label>
-            <textarea id="message" ref={composerField} value={draft} rows={1} maxLength={16000} placeholder="Write a message" onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+            <textarea id="message" ref={composerField} value={draft} rows={1} maxLength={16000} placeholder="Write a message" onChange={(event) => setDraft(event.target.value)}
+              onPaste={(event) => {
+                const file = [...event.clipboardData.files].find(({ type }) => type.startsWith('image/'));
+                if (!file || busy || stream) return;
+                event.preventDefault(); void addPicture(file);
+              }} onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
             }} />
             <div className="composer-controls"><button type="button" className="icon-button" title="Attach text, Markdown or code" aria-label="Attach text, Markdown or code"
               disabled={!!busy || !!stream || pendingFiles.length >= 3} onClick={() => void pickAttachments()}><Paperclip size={16} aria-hidden /></button>
+              <button type="button" className="icon-button" title={canUseVision ? 'Attach a PNG image' : 'Choose a vision model with a matching projector'} aria-label="Attach a PNG image"
+                disabled={!!busy || !!stream || !canUseVision} onClick={() => void addPicture()}><ImagePlus size={16} aria-hidden /></button>
+              {recognizerId && dictation.phase === 'idle' && <button type="button" className="icon-button" title="Record local dictation" aria-label="Record local dictation"
+                disabled={!!busy || !!stream || voice.phase !== 'idle'} onClick={() => void dictation.start(recognizerId)}><Mic size={16} aria-hidden /></button>}
               <ModelSelect setup={setup} id={modelId} change={setSelected} disabled={!!busy || !!stream} />
             <label className="model-select">AI profile<select value={profiles.some(({ id }) => id === profileId) ? profileId : ''} disabled={!!busy || !!stream} onChange={(event) => {
               const profile = profiles.find(({ id }) => id === event.target.value);
@@ -434,7 +486,15 @@ function App() {
               if (profile?.modelId && setup.models.some((model) => model.id === profile.modelId && model.available)) setSelected(profile.modelId);
             }}><option value="">No profile</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
             {stream ? <button className="secondary composer-send" type="button" onClick={() => void window.localLLM.cancel(activeStream.current?.id)}><Square size={16} aria-hidden /> Stop</button>
-              : <button className="primary composer-send" type="submit" disabled={!!busy || !draft.trim()}><Send size={16} aria-hidden /> Send</button>}</div>
+              : <button className="primary composer-send" type="submit" disabled={!!busy || !draft.trim() || dictation.phase !== 'idle' || (!!picture && !canUseVision)}><Send size={16} aria-hidden /> Send</button>}</div>
+            {dictation.phase !== 'idle' && <div className="composer-status actions">
+              <span role="status">{dictation.phase === 'recording' ? 'Recording locally' : dictation.phase === 'requesting' ? 'Opening microphone' : 'Transcribing locally'}</span>
+              {dictation.phase === 'recording' && <button type="button" className="secondary" onClick={dictation.finish}>Transcribe recording</button>}
+              <button type="button" className="quiet" onClick={dictation.cancel}>Discard recording</button>
+            </div>}
+            {recognizers.length > 1 && dictation.phase === 'idle' && <label className="dictation-language">Dictation language<select value={recognizerId}
+              onChange={(event) => setRecognizerId(event.target.value)}>{recognizers.map(({ id, culture }) => <option key={id} value={id}>{culture}</option>)}</select></label>}
+            {dictation.error && <p className="notice composer-status" role="alert">{dictation.error}</p>}
           </form>{voice.phase !== 'idle' && <div className="composer-status actions"><span role="status">{voice.phase === 'playing' ? 'Reading aloud' : 'Preparing audio'}</span>
             <button className="secondary" type="button" onClick={voice.stop}>Stop voice</button></div>}{stream && <p className="composer-status" role="status">
             {stream.stage === 'budgeting' ? 'Checking context' : stream.stage === 'generating' ? 'Generating' : 'Preparing model'}

@@ -16,11 +16,13 @@ Select a model, type a message, then choose **Send**. Use **Stop** to cancel an 
 
 Use Enter to send and Shift+Enter for a new line. The model and profile pickers are in the composer. Assistant replies support Markdown and code copying. A Thinking section appears when the model sends separate reasoning. When the output limit is reached or generation is interrupted, the app keeps the partial reply and offers a follow-up.
 
-Adjust context, maximum output, sampling and CPU threads in **Generation defaults**. Context and thread changes take effect by reloading the runtime for the next request. The model's supported context can reduce the configured window.
+Adjust context, maximum output, sampling and CPU threads in **Generation defaults**. Leave **Sampling seed** blank for random sampling. Context and thread changes take effect by reloading the runtime for the next request. The model's supported context can reduce the configured window.
 
 Use **Configure** in the model library to keep model-specific generation defaults. An active profile can override temperature for a chat. The storage panel reports logical file sizes and snapshots of disk capacity and availability.
 
 Use the composer’s attachment button to attach up to three UTF-8 text, Markdown, or code files totaling 8 KiB. Open each attachment to preview it before sending. The app sends its contents as reference material and saves the attached text with a saved chat. Edit and regenerate create separate saved branches. Conversations can be exported as Markdown or JSON.
+
+To attach a PNG image, open **Configure** for a vision GGUF in the model library, choose its matching projector, and select the vision model in the composer. Use the image picker, paste a PNG, or drop a PNG into the composer. The limit is one image per message, 2 MiB, and 2048 pixels per side. LocalLLM scales the image to at most 640 pixels on its longest side and checks whether the loaded runtime reports vision support. Saved chats retain the prepared image alongside the prompt.
 
 ## Benchmarks, backups, and voice
 
@@ -29,6 +31,8 @@ Use the composer’s attachment button to attach up to three UTF-8 text, Markdow
 In **Settings**, export selected chats, profiles, generation and appearance settings, and benchmark runs. Preview a restore before applying it. Restore makes copies of chats and profiles. Applying backed-up settings requires a separate selection in the preview. Model weights, paths and runtime logs remain outside the backup.
 
 In **Voice playback**, choose an installed Windows desktop voice and adjust its speed. Use **Read aloud** on an assistant reply or **Test saved voice** in Settings. The app generates audio locally with the Windows speech engine.
+
+If Windows has a desktop speech recognizer, the composer offers **Record local dictation**. Choose the language, start recording, and select **Transcribe recording** to put the text in your draft. Recording stops after 30 seconds. You can discard it before sending. The app processes the recording locally and keeps it in memory during transcription.
 
 ## AI profiles
 

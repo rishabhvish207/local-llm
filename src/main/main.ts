@@ -1,23 +1,24 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, protocol, session, shell } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, realpath, statfs, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, realpath, statfs, writeFile } from 'node:fs/promises';
 import { arch, cpus, totalmem, version } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { channels, desktopUrl, themes } from '../shared/desktop';
-import type { BenchmarkRun, ChatBranch, ChatMessage, DesktopStatus, GenerationResult, GenerationUpdate, ProfileInput, SetupStatus, TextAttachment, Theme, VoiceSettings } from '../shared/desktop';
+import type { BenchmarkRun, ChatBranch, ChatMessage, DesktopStatus, GenerationResult, GenerationUpdate, ImageAttachment, ProfileInput, SetupStatus, TextAttachment, Theme, VoiceSettings } from '../shared/desktop';
 import { application } from '../shared/branding';
 import { safeExternalUrl } from '../shared/external-url';
 import { generationSettings, validateGeneration } from './generation';
 import { attachmentLimits, contextWithAttachments, readTextAttachment, textExtensions } from './text-attachments';
 import { maximumBackupBytes, validateSections } from './workspace-backup';
 import { WindowsSpeech } from './windows-speech';
+import { normalizePng, readImage } from './images';
 import { WorkspaceDatabase } from './database';
 import { ModelCatalog } from './catalog';
 import { starterDownload } from './download';
 import type { ModelDownload } from './download';
-import { ModelLibrary, volumes } from './library';
+import { ModelLibrary, readModel, volumes } from './library';
 import { RuntimeManager } from './runtime';
 
 app.setName(application.dataName);
@@ -37,6 +38,7 @@ interface ActiveGeneration { id: string; stopped: boolean; finished?: Promise<Ge
 let activeGeneration: ActiveGeneration | undefined;
 let runtimeMaintenance = false;
 const speech = new WindowsSpeech();
+let microphone: { token: string; until: number } | undefined;
 let closing = false;
 
 function exclusive<T>(action: () => Promise<T>): Promise<T> {
@@ -74,13 +76,13 @@ function modelId(input: unknown): string {
   return input;
 }
 
-function chatMessages(input: unknown, resolveAttachments: (ids: unknown) => TextAttachment[]): ChatMessage[] {
+function chatMessages(input: unknown, resolveAttachments: (ids: unknown) => TextAttachment[], resolveImage: (id: unknown) => ImageAttachment[]): ChatMessage[] {
   if (!Array.isArray(input) || input.length < 1 || input.length > 40) throw new Error('Send between 1 and 40 messages in a request.');
   const messages = input.map((value): ChatMessage => {
     if (!value || !['user', 'assistant'].includes(value.role) || typeof value.content !== 'string' || !value.content.trim() || value.content.length > 16_000) {
       throw new Error('The conversation contains an invalid message.');
     }
-    return { role: value.role, content: value.content, attachments: resolveAttachments(value.attachmentIds) };
+    return { role: value.role, content: value.content, attachments: resolveAttachments(value.attachmentIds), images: resolveImage(value.imageId) };
   });
   if (messages.at(-1)?.role !== 'user' || messages.reduce((total, message) => total + message.content.length, 0) > 32_000) {
     throw new Error('Send a user message with a shorter conversation.');
@@ -111,6 +113,29 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
   const catalog = new ModelCatalog(db);
   let candidate: string | undefined;
   const attachmentRegistry = new Map<string, TextAttachment>();
+  const imageRegistry = new Map<string, ImageAttachment>();
+  type ProjectorRecord = { path: string; bytes: number; modified: number };
+  const projector = (id: string): ProjectorRecord | undefined => {
+    const value = db.getSetting(`vision.projector.${id}`);
+    return value ? JSON.parse(value) as ProjectorRecord : undefined;
+  };
+  async function projectorAvailable(record: ProjectorRecord): Promise<boolean> {
+    try {
+      const entry = await lstat(record.path);
+      return entry.isFile() && entry.size === record.bytes && entry.mtimeMs === record.modified && await realpath(record.path) === record.path;
+    } catch { return false; }
+  }
+  function registerImage(image: ImageAttachment): ImageAttachment {
+    imageRegistry.set(image.id, image);
+    if (imageRegistry.size > 12) imageRegistry.delete(imageRegistry.keys().next().value!);
+    return image;
+  }
+  function image(id: unknown): ImageAttachment[] {
+    if (id === undefined || id === null) return [];
+    const selected = imageRegistry.get(modelId(id));
+    if (!selected) throw new Error('The image is no longer in this session. Attach it again.');
+    return [selected];
+  }
   function attachments(value: unknown): TextAttachment[] {
     if (value === undefined) return [];
     if (!Array.isArray(value) || value.length > attachmentLimits.files || new Set(value).size !== value.length) throw new Error('Attach up to three different text files.');
@@ -125,7 +150,11 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
   const modelDefaults = (id: string) => generationSettings(db.getSetting(`generation.model.${id}`) ?? db.getSetting('generation'));
   const voiceSettings = (): VoiceSettings => JSON.parse(db.getSetting('voice') ?? '{"voice":null,"rate":0}') as VoiceSettings;
   register(channels.setup, 0, async (): Promise<SetupStatus> => {
-    const [storage, disks, models, runtimeStatus] = await Promise.all([library.status(), volumes(), library.list(), engine.status()]);
+    const [storage, disks, registrations, runtimeStatus] = await Promise.all([library.status(), volumes(), library.list(), engine.status()]);
+    const models = await Promise.all(registrations.map(async (model) => {
+      const sidecar = projector(model.id);
+      return sidecar ? { ...model, vision: { projector: sidecar.path, bytes: sidecar.bytes, available: model.available && await projectorAvailable(sidecar) } } : model;
+    }));
     const setup = db.getSetting('completedSetup');
     if (storage?.space) storage.usage = await library.usage(models).catch(() => undefined);
     return { defaultParent, library: storage, disks, models, runtime: runtimeStatus, completed: setup !== undefined, relocation: library.relocationStatus(),
@@ -206,7 +235,9 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
         : `Remove the reference and retain the original file at ${model.path}.` });
     if (decision.response !== 1) return undefined;
     await engine.stop();
-    return library.remove(model);
+    const removed = await library.remove(model);
+    db.clearSetting(`vision.projector.${model.id}`);
+    return removed;
   }));
   register(channels.finishSetup, 1, (_event, [id]) => maintainRuntime(async () => {
     const storage = await library.status();
@@ -279,6 +310,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
         `## ${message.role === 'assistant' ? 'Assistant' : 'User'}`,
         ...(message.reasoning ? [`### Thinking\n\n${message.reasoning}`] : []), message.content,
         ...(message.attachments ?? []).map((file) => `### Attached text: ${file.name}\n\n${file.text.split(/\r?\n/).map((line) => `    ${line}`).join('\n')}`),
+        ...(message.images ?? []).map((picture) => `Attached image: ${picture.name} (${picture.width} × ${picture.height}). The JSON export contains its pixels.`),
       ].filter(Boolean).join('\n\n'))].join('\n\n');
     await writeFile(selected.filePath, `${body}\n`, { encoding: 'utf8', flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'EEXIST') throw new Error('Choose a new filename for this conversation export.');
@@ -305,6 +337,35 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     return true;
   }));
   register(channels.profiles, 0, () => db.profiles.list());
+  register(channels.pickImage, 0, () => exclusive(async () => {
+    const selected = await dialog.showOpenDialog(window!, { title: 'Attach a PNG image', properties: ['openFile', 'dontAddToRecent'], filters: [{ name: 'PNG image', extensions: ['png'] }] });
+    if (selected.canceled || !selected.filePaths[0]) return undefined;
+    return registerImage(await readImage(selected.filePaths[0]));
+  }));
+  register(channels.importImage, 2, (_event, [bytes, name]) => {
+    if (!(bytes instanceof Uint8Array) || typeof name !== 'string' || name.length > 260) throw new Error('Choose a PNG image.');
+    return registerImage(normalizePng(bytes, name));
+  });
+  register(channels.pairProjector, 1, (_event, [id]) => maintainRuntime(async () => {
+    const model = await library.get(modelId(id));
+    const selected = await dialog.showOpenDialog(window!, { title: 'Select the matching vision projector', properties: ['openFile', 'dontAddToRecent'],
+      filters: [{ name: 'GGUF projector', extensions: ['gguf'] }] });
+    if (selected.canceled || !selected.filePaths[0] || closing) return false;
+    const path = await realpath(selected.filePaths[0]);
+    if (path === model.path) throw new Error('The vision projector is a separate GGUF file.');
+    const found = await readModel(path, true);
+    if (found.metadata?.architecture !== 'clip') throw new Error('The selected file does not contain a supported CLIP-based GGUF projector.');
+    const file = await lstat(path);
+    const record = { path, bytes: found.bytes, modified: file.mtimeMs };
+    await engine.verifyProjector(model.path, model.bytes, record, modelDefaults(model.id), model.metadata?.contextLength);
+    db.setSetting(`vision.projector.${model.id}`, JSON.stringify(record));
+    return true;
+  }));
+  register(channels.unpairProjector, 1, (_event, [id]) => maintainRuntime(async () => {
+    const key = modelId(id);
+    await engine.stop();
+    db.clearSetting(`vision.projector.${key}`);
+  }));
   register(channels.saveProfile, 2, (_event, [id, values]) => exclusive(async () => {
     const input = profileInput(values);
     if (input.modelId && !db.listModels().some((model) => model.id === input.modelId)) throw new Error('Choose a model from your library.');
@@ -364,6 +425,18 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     return speech.synthesize(value, voiceSettings());
   });
   register(channels.cancelVoice, 0, () => speech.cancel());
+  register(channels.recognizers, 0, () => speech.recognizers());
+  register(channels.microphoneLease, 0, async () => {
+    if (closing || !(await speech.recognizers()).length) throw new Error('No local Windows dictation engine is available.');
+    microphone = { token: randomUUID(), until: Date.now() + 15_000 };
+    return microphone.token;
+  });
+  register(channels.releaseMicrophone, 1, (_event, [token]) => { if (token === microphone?.token) microphone = undefined; });
+  register(channels.cancelDictation, 0, () => { microphone = undefined; speech.cancelRecognition(); });
+  register(channels.transcribe, 2, (_event, [wave, id]) => {
+    if (closing || !(wave instanceof Uint8Array) || typeof id !== 'string' || id.length > 120) throw new Error('Invalid local dictation recording.');
+    return speech.transcribe(wave, id);
+  });
   register(channels.saveGenerationSettings, 1, (_event, [value]) => {
     const validated = validateGeneration(value);
     db.setSetting('generation', JSON.stringify(validated));
@@ -413,22 +486,27 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     if (typeof value !== 'string' || value.length > 1024 ** 2) throw new Error('Text exceeds the clipboard limit.');
     clipboard.writeText(value);
   });
-  async function generate(event: IpcMainInvokeEvent, [id, history, saveTo, profileId, , picked, original]: unknown[], operation: ActiveGeneration): Promise<GenerationResult> {
-    const input = chatMessages(history, attachments);
+  async function generate(event: IpcMainInvokeEvent, [id, history, saveTo, profileId, , picked, original, picture]: unknown[], operation: ActiveGeneration): Promise<GenerationResult> {
+    const input = chatMessages(history, attachments, image);
     const prompt = input.at(-1)!;
     const savedId = saveTo === null || saveTo === 'new' ? undefined : modelId(saveTo);
     const profile = profileId === null ? undefined : db.profiles.get(modelId(profileId));
     const branch = chatBranch(original);
     if (branch && saveTo !== 'new') throw new Error('A branch must create its own conversation.');
-    prompt.attachments = picked === undefined && branch ? db.conversations.branchMessage(branch).attachments ?? [] : attachments(picked);
+    const branched = branch ? db.conversations.branchMessage(branch) : undefined;
+    prompt.attachments = picked === undefined && branched ? branched.attachments ?? [] : attachments(picked);
+    prompt.images = picture === undefined && branched ? branched.images ?? [] : image(picture);
     const base = branch ? db.conversations.recent(branch.conversationId, branch.userOrdinal)
       : savedId ? db.conversations.recent(savedId) : saveTo === null ? input.slice(0, -1) : [];
-    const messages = [...base, prompt].map(({ role, content, attachments }) => ({ role, content: contextWithAttachments(content, attachments ?? []) }));
+    const messages: ChatMessage[] = [...base, prompt].map(({ role, content, attachments, images }) => ({ role, content: contextWithAttachments(content, attachments ?? []), images }));
     if (profile?.instructions) messages.unshift({ role: 'system', content: profile.instructions });
     const model = await library.get(modelId(id));
     if (closing || operation.stopped) return { answer: '', reasoning: '', completion: { reason: 'stopped' } };
     const settings = modelDefaults(model.id);
-    const checkpoint = saveTo === null ? undefined : db.conversations.beginExchange(savedId, model.id, prompt.content, profile?.id ?? null, prompt.attachments, branch);
+    const sidecar = projector(model.id);
+    if (sidecar && !(await projectorAvailable(sidecar))) throw new Error('The paired projector is missing or changed. Pair it again in Models.');
+    if (!sidecar && messages.some(({ images }) => images?.length)) throw new Error('Choose a vision model with a verified projector to use images in this conversation.');
+    const checkpoint = saveTo === null ? undefined : db.conversations.beginExchange(savedId, model.id, prompt.content, profile?.id ?? null, prompt.attachments, branch, prompt.images);
     const sender = event.sender;
     const pending = { answer: '', reasoning: '' };
     const accumulated = { answer: '', reasoning: '' };
@@ -454,7 +532,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
           nextCheckpoint = now + 850;
         }
         if (now >= next) { next = now + 40; flush(); }
-      }, { ...settings, temperature: profile?.temperature ?? settings.temperature }, model.metadata?.contextLength);
+      }, { ...settings, temperature: profile?.temperature ?? settings.temperature }, model.metadata?.contextLength, false, sidecar);
       if (checkpoint) db.conversations.updateExchange(checkpoint.conversation.id, checkpoint.ordinal, result);
       db.logInference(operation.id, result.completion);
       return { ...result, conversation: checkpoint?.conversation };
@@ -462,7 +540,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
       flush();
     }
   }
-  register(channels.generate, 7, (event, args) => {
+  register(channels.generate, 8, (event, args) => {
     if (closing || runtimeMaintenance || activeGeneration) throw new Error('Wait for the current generation or runtime operation to finish.');
     const operation: ActiveGeneration = { id: modelId(args[4]), stopped: false };
     activeGeneration = operation;
@@ -498,10 +576,17 @@ async function openWorkspace(): Promise<void> {
     const headers = new Headers(file.headers);
     headers.set('Content-Security-Policy', policy);
     headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Permissions-Policy', 'microphone=(self), camera=(), display-capture=()');
     return new Response(file.body, { status: file.status, headers });
   });
-  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  session.defaultSession.setPermissionCheckHandler(() => false);
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const types = 'mediaTypes' in details ? details.mediaTypes : undefined;
+    callback(permission === 'media' && contents === window?.webContents && details.isMainFrame && details.requestingUrl === desktopUrl &&
+      types?.length === 1 && types[0] === 'audio' && Date.now() < (microphone?.until ?? 0));
+  });
+  session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
+    permission === 'media' && contents === window?.webContents && details.isMainFrame && details.requestingUrl === desktopUrl &&
+    details.mediaType === 'audio' && Date.now() < (microphone?.until ?? 0));
   session.defaultSession.on('will-download', (event) => event.preventDefault());
 
   ipcMain.handle(channels.status, async (event, ...args: unknown[]): Promise<DesktopStatus> => {
@@ -535,6 +620,8 @@ async function openWorkspace(): Promise<void> {
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault());
   window.webContents.on('will-attach-webview', (event) => event.preventDefault());
   window.webContents.on('render-process-gone', () => {
+    microphone = undefined;
+    speech.cancelRecognition();
     db.logInference(activeGeneration?.id ?? null, { reason: 'interrupted' });
     if (activeGeneration) activeGeneration.stopped = true;
     runtime?.cancel();
@@ -556,6 +643,8 @@ if (app.requestSingleInstanceLock()) {
     activeDownload?.abort(new Error('LocalLLM is closing.'));
     activeRelocation?.abort(new Error('LocalLLM is closing.'));
     speech.cancel();
+    speech.cancelRecognition();
+    microphone = undefined;
     if (!runtime) return;
     event.preventDefault();
     if (activeGeneration) activeGeneration.stopped = true;

@@ -132,6 +132,7 @@ test('installed workspace tests inference, streams through the renderer, and pre
     await page.getByRole('spinbutton', { name: 'CPU threads' }).fill('2');
     await page.getByRole('spinbutton', { name: 'Maximum output tokens' }).fill('1200');
     await page.getByRole('spinbutton', { name: 'Top K', exact: true }).fill('23');
+    await page.getByRole('spinbutton', { name: 'Sampling seed' }).fill('12345');
     await page.getByRole('button', { name: 'Save generation settings' }).click();
     await page.getByText('Generation settings saved.', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Chat', exact: true }).click();
@@ -168,6 +169,7 @@ test('installed workspace tests inference, streams through the renderer, and pre
     assert.equal(actualPayload.temperature, 0.25);
     assert.equal(actualPayload.max_tokens, 1200);
     assert.equal(actualPayload.top_k, 23);
+    assert.equal(actualPayload.seed, 12345);
     assert.deepEqual(await app.evaluate(() => globalThis.testRuntimeArgs), ['3072', '2']);
     await page.evaluate(() => {
       const unsubscribe = window.localLLM.onDelta((update) => {
@@ -389,6 +391,169 @@ test('installed Windows desktop voice synthesizes and plays a local WAV, then st
 });
 
 const reasoningModel = process.env.LOCALLLM_TEST_REASONING;
+
+const visionModel = process.env.LOCALLLM_TEST_VISION;
+const projector = process.env.LOCALLLM_TEST_PROJECTOR;
+test('packaged local vision pairs its projector, reads a real PNG, and restores the image after restart', {
+  skip: !visionModel || !projector || !modelPath, timeout: 120_000,
+}, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'localllm-vision-profile-'));
+  const storage = await mkdtemp(join(tmpdir(), 'localllm-vision-library-'));
+  const executablePath = resolve(process.env.LOCALLLM_EXE ?? 'release/win-unpacked/LocalLLM.exe');
+  const launch = () => _electron.launch({ executablePath, args: [`--user-data-dir=${profile}`], timeout: 10_000 });
+  const prompt = 'What is the solid color in this image?';
+  let app = await launch();
+  try {
+    const page = await app.firstWindow();
+    const choose = (path) => app.evaluate(({ dialog }, value) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [value] });
+    }, path);
+    await choose(storage);
+    await page.getByRole('button', { name: 'Choose folder' }).click();
+    await page.getByRole('button', { name: 'Confirm folder' }).click();
+    await page.getByRole('button', { name: 'Folder confirmed' }).waitFor();
+    for (const file of [resolve(visionModel), resolve(modelPath)]) {
+      await choose(file);
+      await page.getByRole('button', { name: 'Reference original GGUF' }).click();
+      await page.getByRole('button', { name: 'Reference original GGUF' }).waitFor();
+    }
+    await page.getByRole('button', { name: 'Finish without model' }).click();
+    await page.getByRole('heading', { name: 'Local chat' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Attach a PNG image' }).isDisabled(), true);
+    await page.evaluate(async () => window.localLLM.saveGenerationSettings({ ...await window.localLLM.generationSettings(), seed: 12345, temperature: 0 }));
+    await app.evaluate(() => {
+      const localFetch = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        const endpoint = new URL(typeof url === 'string' ? url : url.url);
+        if (endpoint.hostname !== '127.0.0.1') throw new Error('External network disabled for vision acceptance.');
+        if (endpoint.pathname === '/v1/chat/completions') {
+          const request = JSON.parse(init.body);
+          globalThis.visionPartSeen = request.messages.some(({ content }) => Array.isArray(content) && content.some((part) => part.type === 'image_url' && part.image_url.url.startsWith('data:image/png;base64,')));
+        }
+        return localFetch(url, init);
+      };
+    });
+    await page.getByRole('button', { name: 'Models', exact: true }).click();
+    await choose(resolve(projector));
+    await page.getByRole('button', { name: 'Pair projector for SmolVLM-256M-Instruct-Q8_0' }).click();
+    await page.getByText('Vision projector verified.', { exact: true }).waitFor();
+    const setup = await page.evaluate(() => window.localLLM.setup());
+    const selected = setup.models.find((model) => model.vision?.available);
+    assert.ok(selected);
+    assert.equal(setup.library.usage.projectorBytes, (await stat(projector)).size);
+    await page.getByRole('button', { name: `Chat with ${selected.name}` }).click();
+    await assert.rejects(page.evaluate(() => window.localLLM.importImage(new Uint8Array(2 * 1024 ** 2 + 1), 'oversized.png')), /no larger than 2 MiB/);
+    const uri = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 260;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#d60000';
+      ctx.fillRect(0, 0, 260, 260);
+      return canvas.toDataURL('image/png');
+    });
+    const sample = join(profile, 'solid-color.png');
+    const pixels = Array.from(Buffer.from(uri.split(',')[1], 'base64'));
+    await writeFile(sample, Buffer.from(pixels));
+    await choose(sample);
+    await page.getByRole('button', { name: 'Attach a PNG image' }).click();
+    await page.getByRole('button', { name: 'Remove image' }).waitFor();
+    await page.getByRole('button', { name: 'Remove image' }).click();
+    await page.locator('.composer').evaluate((target, bytes) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([new Uint8Array(bytes)], 'drop-color.png', { type: 'image/png' }));
+      target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+    }, pixels);
+    await page.getByText(/drop-color\.png ·/).waitFor();
+    await page.getByRole('button', { name: 'Remove image' }).click();
+    await page.getByRole('textbox', { name: 'Message' }).evaluate((target, bytes) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([new Uint8Array(bytes)], 'paste-color.png', { type: 'image/png' }));
+      target.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+    }, pixels);
+    await page.getByText(/paste-color\.png ·/).waitFor();
+    await page.getByRole('textbox', { name: 'Message' }).fill(prompt);
+    await page.getByRole('button', { name: 'Send' }).click();
+    await page.getByRole('button', { name: 'Send' }).waitFor();
+    const [saved] = await page.evaluate(() => window.localLLM.chats(''));
+    const chat = await page.evaluate((id) => window.localLLM.chat(id), saved.id);
+    assert.equal(chat.messages[0].images[0].width, 260);
+    assert.equal(chat.messages[0].images[0].name, 'paste-color.png');
+    assert.match(chat.messages[1].content, /red/i);
+    assert.equal(await app.evaluate(() => globalThis.visionPartSeen), true);
+    console.log('Bundled llama.cpp correctly identified the color in an attached PNG using an actual local vision model.');
+  } finally { await app.close(); }
+  app = await launch();
+  try {
+    const page = await app.firstWindow();
+    await page.getByRole('button', { name: /What is the solid color in this image/ }).click();
+    await page.getByRole('img', { name: 'paste-color.png' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Attach a PNG image' }).isEnabled(), true);
+  } finally { await app.close(); }
+});
+
+test('packaged dictation keeps media gated, transcribes local PCM through the Windows engine and fills the draft', {
+  skip: !modelPath || process.env.LOCALLLM_TEST_DICTATION !== '1', timeout: 90_000,
+}, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'localllm-dictation-'));
+  const storage = await mkdtemp(join(tmpdir(), 'localllm-dictation-storage-'));
+  const input = join(profile, 'sample.wav');
+  const executablePath = resolve(process.env.LOCALLLM_EXE ?? 'release/win-unpacked/LocalLLM.exe');
+  const launch = (args = []) => _electron.launch({ executablePath, args: [`--user-data-dir=${profile}`, ...args], timeout: 10_000 });
+  let app = await launch();
+  let captureMs;
+  try {
+    const page = await app.firstWindow();
+    const options = await page.evaluate(() => window.localLLM.recognizers());
+    const selected = options.find(({ culture }) => culture === 'en-US');
+    assert.ok(selected);
+    const generated = await page.evaluate(() => window.localLLM.speak('The weather is sunny today.'));
+    const wave = Buffer.from(Object.values(generated));
+    assert.equal(wave.toString('ascii', 0, 4), 'RIFF');
+    const localResult = await page.evaluate(({ bytes, id }) => window.localLLM.transcribe(new Uint8Array(bytes), id), { bytes: Array.from(wave), id: selected.id });
+    assert.match(localResult, /weather is sunny/i);
+    await assert.rejects(page.evaluate((id) => window.localLLM.transcribe(new Uint8Array(100), id), selected.id), /Expected a short 16-bit PCM WAV/);
+    captureMs = Math.ceil(wave.length / wave.readUInt32LE(28) * 1000) + 1500;
+    await writeFile(input, wave, { flag: 'wx' });
+  } finally { await app.close(); }
+
+  app = await launch(['--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${input}%noloop`]);
+  try {
+    const page = await app.firstWindow();
+    const choose = (path) => app.evaluate(({ dialog }, value) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [value] });
+    }, path);
+    await choose(storage);
+    await page.getByRole('button', { name: 'Choose folder' }).click();
+    await page.getByRole('button', { name: 'Confirm folder' }).click();
+    await page.getByRole('button', { name: 'Folder confirmed' }).waitFor();
+    await choose(resolve(modelPath));
+    await page.getByRole('button', { name: 'Reference original GGUF' }).click();
+    await page.getByRole('button', { name: 'Finish without model' }).click();
+    await assert.rejects(page.evaluate(async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+    }), /Permission|NotAllowed|denied/i);
+    await page.evaluate(() => {
+      const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = (constraints) => open({ ...constraints, audio: {
+        ...constraints.audio, echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+      } });
+    });
+    if (await page.getByRole('combobox', { name: 'Dictation language' }).count()) {
+      await page.getByRole('combobox', { name: 'Dictation language' }).selectOption({ label: 'en-US' });
+    }
+    await page.getByRole('button', { name: 'Record local dictation' }).click();
+    await page.getByText('Recording locally', { exact: true }).waitFor({ timeout: 7000 });
+    await new Promise((resolve) => setTimeout(resolve, captureMs));
+    await page.getByRole('button', { name: 'Transcribe recording' }).click();
+    await page.getByRole('button', { name: 'Record local dictation' }).waitFor({ timeout: 45_000 });
+    const note = await page.getByRole('alert').allTextContents();
+    assert.match(await page.locator('#message').inputValue(), /weather is sunny/i, note.join('\n') || 'Expected the recorded fixture in the draft');
+    assert.equal((await page.evaluate(() => window.localLLM.chats(''))).length, 0);
+    console.log('Real Windows recognition and recorder pipeline verified with a locally synthesized recording fixture.');
+  } finally { await app.close(); }
+});
+
 test('packaged Qwen chat shows genuine reasoning separately and restores it', { skip: !reasoningModel, timeout: 90_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), 'localllm-reasoning-'));
   const storage = await mkdtemp(join(tmpdir(), 'localllm-reasoning-storage-'));
@@ -407,13 +572,15 @@ test('packaged Qwen chat shows genuine reasoning separately and restores it', { 
     await choose(reasoningModel);
     await page.getByRole('button', { name: 'Reference original GGUF' }).click();
     await page.getByRole('button', { name: 'Finish without model' }).click();
+    await page.getByRole('heading', { name: 'Local chat' }).waitFor();
+    await page.evaluate(async () => window.localLLM.saveGenerationSettings({ ...await window.localLLM.generationSettings(), seed: 12345, temperature: 0.6, maxTokens: 3072 }));
     await page.getByRole('textbox', { name: 'Message' }).fill('What is seven times eight?');
     await page.getByRole('button', { name: 'Send' }).click();
     await page.getByRole('button', { name: 'Send' }).waitFor();
     const [saved] = await page.evaluate(() => window.localLLM.chats(''));
     const result = (await page.evaluate((id) => window.localLLM.chat(id), saved.id)).messages.at(-1);
-    assert.ok(result.reasoning?.trim());
-    assert.ok(result.content.trim());
+    assert.ok(result.reasoning?.trim(), JSON.stringify(result.generation));
+    assert.ok(result.content.trim(), JSON.stringify(result.generation));
     assert.doesNotMatch(result.content, /<\/?think>/i);
     console.log(`Real Qwen3 result: reasoning chars=${result.reasoning.length}, answer chars=${result.content.length}, reason=${result.generation.reason}`);
   } finally { await app.close(); }

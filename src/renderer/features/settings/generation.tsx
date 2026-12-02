@@ -46,7 +46,8 @@ export function GenerationPanel({ cores, modelId, name }: { cores: number; model
         <input type="number" required value={Number.isFinite(settings[key]) ? settings[key] : ''} min={min}
           max={key === 'threads' ? Math.min(max, cores) : key === 'maxTokens' ? Math.min(max, settings.context - 128) : max} step={step}
           onChange={(event) => setSettings({ ...settings, [key]: event.target.valueAsNumber })} />
-      </label>)}</div>
+      </label>)}<label>Sampling seed<input type="number" value={settings.seed ?? ''} min={0} max={4294967294} step={1} placeholder="Random"
+        onChange={(event) => setSettings({ ...settings, seed: event.target.value === '' ? undefined : event.target.valueAsNumber })} /></label></div>
       <div className="actions"><button type="submit" className="primary" disabled={saving}>Save generation settings</button>
         <button type="button" className="secondary" disabled={saving} onClick={() => save(modelId ? null : { ...generationDefaults, threads: Math.min(cores, generationDefaults.threads) },
           modelId ? 'Model now uses workspace defaults.' : 'Generation defaults restored.')}>{modelId ? 'Use workspace defaults' : 'Restore defaults'}</button></div>

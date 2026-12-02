@@ -34,7 +34,7 @@ export async function volumes(): Promise<DiskSpace[]> {
   return disks.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
 }
 
-async function readModel(file: string, inspect = false): Promise<{ bytes: number; ggufVersion: number; metadata?: GgufMetadata }> {
+export async function readModel(file: string, inspect = false): Promise<{ bytes: number; ggufVersion: number; metadata?: GgufMetadata }> {
   const extension = file.toLowerCase();
   if (!extension.endsWith('.gguf')) throw new Error('Choose a .gguf model file.');
   const handle = await open(file, 'r');
@@ -154,12 +154,15 @@ export class ModelLibrary {
 
   async usage(models: ModelInfo[]): Promise<LibraryUsage> {
     const path = await this.openLibrary();
-    const usage: LibraryUsage = { managedBytes: 0, partialBytes: 0, sidecarBytes: 0, externalBytes: 0 };
+    const usage: LibraryUsage = { managedBytes: 0, partialBytes: 0, sidecarBytes: 0, externalBytes: 0, projectorBytes: 0 };
+    const projectors = new Map<string, number>();
     for (const model of models) {
       if (!model.available) continue;
       if (model.source === 'copy' && inside(path, model.path)) usage.managedBytes += model.bytes;
       if (model.source === 'reference') usage.externalBytes += model.bytes;
+      if (model.vision?.available) projectors.set(model.vision.projector.toLowerCase(), model.vision.bytes);
     }
+    usage.projectorBytes = [...projectors.values()].reduce((sum, bytes) => sum + bytes, 0);
     for (const entry of await readdir(path, { withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const dot = entry.name.indexOf('.');
