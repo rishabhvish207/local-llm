@@ -23,6 +23,7 @@ export const channels = {
   benchmarkHistory: 'workspace:benchmark-history',
   runtimeVersion: 'workspace:runtime-version',
   pickAttachments: 'workspace:pick-attachments',
+  searchResearch: 'workspace:search-research',
   exportChat: 'workspace:export-chat',
   exportBackup: 'workspace:export-backup',
   previewBackup: 'workspace:preview-backup',
@@ -94,7 +95,8 @@ export interface ChatMessage {
   images?: ImageAttachment[];
 }
 
-export interface TextAttachment { id: string; name: string; bytes: number; text: string }
+export interface ResearchSource { url: string; retrievedAt: number }
+export interface TextAttachment { id: string; name: string; bytes: number; text: string; source?: ResearchSource }
 export interface ImageAttachment { id: string; name: string; bytes: number; width: number; height: number; dataUrl: string }
 export interface ChatBranch { conversationId: string; userOrdinal: number }
 
@@ -286,6 +288,7 @@ export interface DesktopApi {
   benchmarkHistory(): Promise<BenchmarkRun[]>;
   runtimeVersion(): Promise<string | null>;
   pickAttachments(): Promise<TextAttachment[]>;
+  searchResearch(query: string): Promise<TextAttachment[]>;
   exportChat(id: string, format: 'markdown' | 'json'): Promise<boolean>;
   exportBackup(sections: BackupSection[]): Promise<boolean>;
   previewBackup(): Promise<BackupPreview | undefined>;

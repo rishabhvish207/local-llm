@@ -24,6 +24,10 @@ Use the composer’s attachment button to attach up to three UTF-8 text, Markdow
 
 To attach a PNG image, open **Configure** for a vision GGUF in the model library, choose its matching projector, and select the vision model in the composer. Use the image picker, paste a PNG, or drop a PNG into the composer. The limit is one image per message, 2 MiB, and 2048 pixels per side. LocalLLM scales the image to at most 640 pixels on its longest side and checks whether the loaded runtime reports vision support. Saved chats retain the prepared image alongside the prompt.
 
+## Wikipedia research
+
+Open **Wikipedia research** in the composer and enter a separate query. Selecting **Search Wikipedia** sends that query to Wikipedia. Preview the returned excerpts and attach the ones you want to use. Your prompt and other attachments remain local. Saved chats keep the attached excerpts, source links, and retrieval dates.
+
 ## Benchmarks, backups, and voice
 
 **Benchmarks** measures the selected model using a local fixed prompt and seed. Results include the runtime, device, and context used. The prompt and generation rates come from llama.cpp. The first-token time starts when the app sends the generation request.

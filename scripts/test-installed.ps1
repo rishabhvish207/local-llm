@@ -1,4 +1,4 @@
-param([switch]$WithModel, [switch]$WithDownload, [switch]$WithCatalog, [switch]$WithReasoning, [switch]$WithVoice, [switch]$WithDictation, [switch]$WithVision, [switch]$Screenshots)
+param([switch]$WithModel, [switch]$WithDownload, [switch]$WithCatalog, [switch]$WithReasoning, [switch]$WithVoice, [switch]$WithDictation, [switch]$WithVision, [switch]$WithResearch, [switch]$Screenshots)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $project
@@ -21,6 +21,7 @@ if ($WithVision) {
     $env:LOCALLLM_TEST_VISION = Join-Path $project '.cache/SmolVLM-256M-Instruct-Q8_0.gguf'
     $env:LOCALLLM_TEST_PROJECTOR = Join-Path $project '.cache/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf'
 }
+if ($WithResearch) { $env:LOCALLLM_TEST_RESEARCH = '1' }
 if ($Screenshots) { $env:LOCALLLM_SCREENSHOTS = '1' }
 $uninstaller = Join-Path $install 'Uninstall LocalLLM.exe'
 try {

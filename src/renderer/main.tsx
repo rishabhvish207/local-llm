@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Aperture, ArrowLeft, Cpu, Database, Folder, Gauge, HardDrive, ImagePlus, MessageSquare, Mic, PanelLeft, Paperclip, Send, Settings2, ShieldCheck, Square, UserRound, X } from 'lucide-react';
+import { Aperture, ArrowLeft, Cpu, Database, Folder, Gauge, Globe, HardDrive, ImagePlus, MessageSquare, Mic, PanelLeft, Paperclip, Send, Settings2, ShieldCheck, Square, UserRound, X } from 'lucide-react';
 import { starterModel } from '../shared/desktop';
 import type { CatalogFiles, CatalogSearch, ChatMessage, ConversationSummary, DesktopApi, DesktopRecognizer, DesktopStatus, DiskSpace, DownloadProgress, GenerationMetrics, ImageAttachment, Profile, ProfileInput, SetupStatus, TextAttachment, Theme } from '../shared/desktop';
 import { ChatBubble } from './features/chat/message';
@@ -11,6 +11,7 @@ import { About } from './features/about/panel';
 import { Backups } from './features/settings/backups';
 import { useVoicePlayback, VoicePanel } from './features/settings/voice';
 import { useDictation } from './features/chat/dictation';
+import { ResearchPanel } from './features/chat/research';
 import { application } from '../shared/branding';
 import './styles.css';
 
@@ -45,6 +46,7 @@ function App() {
   const [recognizers, setRecognizers] = useState<DesktopRecognizer[]>([]);
   const [recognizerId, setRecognizerId] = useState('');
   const [pendingFiles, setPendingFiles] = useState<TextAttachment[]>([]);
+  const [showResearch, setShowResearch] = useState(false);
   const [picture, setPicture] = useState<ImageAttachment>();
   const [editing, setEditing] = useState<number>();
   const composerField = useRef<HTMLTextAreaElement>(null);
@@ -118,6 +120,7 @@ function App() {
   async function refreshProfiles() { setProfiles(await window.localLLM.profiles()); }
 
   function newChat(isTemporary: boolean) {
+    setShowResearch(false);
     if (dictation.phase !== 'idle') dictation.cancel();
     setSavedChat(undefined);
     setTemporary(isTemporary);
@@ -133,6 +136,7 @@ function App() {
   }
 
   function openChat(id: string) { return run('Opening chat', async () => {
+    setShowResearch(false);
     if (dictation.phase !== 'idle') dictation.cancel();
     const { messages, ...chat } = await window.localLLM.chat(id);
     setMessages(messages);
@@ -148,6 +152,7 @@ function App() {
   }); }
 
   function navigate(destination: View) {
+    setShowResearch(false);
     if (dictation.phase !== 'idle') dictation.cancel();
     setError('');
     setNotice('');
@@ -183,6 +188,7 @@ function App() {
     if (!prompt || !modelId || busy || activeStream.current || dictation.phase !== 'idle' || (picture && !canUseVision)) return;
     const operation = { id: crypto.randomUUID(), answer: '', reasoning: '' };
     activeStream.current = operation;
+    setShowResearch(false);
     const original = forkIndex === undefined ? undefined : messages[forkIndex];
     const branch = savedChat && original?.ordinal ? { conversationId: savedChat.id, userOrdinal: original.ordinal } : undefined;
     const selectedFiles = override ? [] : pendingFiles;
@@ -448,7 +454,9 @@ function App() {
             } : undefined} />)}
             {stream && (stream.answer || stream.reasoning) && <ChatBubble message={{ role: 'assistant', content: stream.answer, reasoning: stream.reasoning }} streaming />}
           </section></div>
-          <div className="composer-wrap"><form className="composer" onSubmit={(event) => { event.preventDefault(); void send(); }}
+          <div className="composer-wrap">{showResearch && <ResearchPanel selected={pendingFiles} onClose={() => setShowResearch(false)}
+            onAdd={(source) => setPendingFiles((files) => [...files, source])} />}
+          <form className="composer" onSubmit={(event) => { event.preventDefault(); void send(); }}
             onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
             onDrop={(event) => {
               if (!event.dataTransfer.files.length) return;
@@ -473,7 +481,9 @@ function App() {
               }} onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
             }} />
-            <div className="composer-controls"><button type="button" className="icon-button" title="Attach UTF-8 text, code, or DOCX" aria-label="Attach text or documents"
+            <div className="composer-controls"><button type="button" className="icon-button" title="Wikipedia research" aria-label="Wikipedia research"
+              aria-expanded={showResearch} disabled={!!busy || !!stream} onClick={() => setShowResearch(!showResearch)}><Globe size={16} aria-hidden /></button>
+              <button type="button" className="icon-button" title="Attach UTF-8 text, code, or DOCX" aria-label="Attach text or documents"
               disabled={!!busy || !!stream || pendingFiles.length >= 3} onClick={() => void pickAttachments()}><Paperclip size={16} aria-hidden /></button>
               <button type="button" className="icon-button" title={canUseVision ? 'Attach a PNG image' : 'Choose a vision model with a matching projector'} aria-label="Attach a PNG image"
                 disabled={!!busy || !!stream || !canUseVision} onClick={() => void addPicture()}><ImagePlus size={16} aria-hidden /></button>

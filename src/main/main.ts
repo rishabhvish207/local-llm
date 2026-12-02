@@ -14,6 +14,7 @@ import { attachmentLimits, contextWithAttachments, readTextAttachment, textExten
 import { maximumBackupBytes, validateSections } from './workspace-backup';
 import { WindowsSpeech } from './windows-speech';
 import { normalizePng, readImage } from './images';
+import { searchWikipedia } from './research';
 import { WorkspaceDatabase } from './database';
 import { ModelCatalog } from './catalog';
 import { starterDownload } from './download';
@@ -113,6 +114,13 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
   const catalog = new ModelCatalog(db);
   let candidate: string | undefined;
   const attachmentRegistry = new Map<string, TextAttachment>();
+  function registerAttachments(files: TextAttachment[]): TextAttachment[] {
+    for (const file of files) {
+      attachmentRegistry.set(file.id, file);
+      if (attachmentRegistry.size > 64) attachmentRegistry.delete(attachmentRegistry.keys().next().value!);
+    }
+    return files;
+  }
   const imageRegistry = new Map<string, ImageAttachment>();
   type ProjectorRecord = { path: string; bytes: number; modified: number };
   const projector = (id: string): ProjectorRecord | undefined => {
@@ -291,12 +299,9 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     if (selection.filePaths.length > attachmentLimits.files) throw new Error('Select at most three files.');
     const files = await Promise.all(selection.filePaths.map(readTextAttachment));
     if (files.reduce((total, file) => total + file.bytes, 0) > attachmentLimits.totalBytes) throw new Error('Attachments may use up to 8 KiB combined.');
-    for (const file of files) {
-      attachmentRegistry.set(file.id, file);
-      if (attachmentRegistry.size > 64) attachmentRegistry.delete(attachmentRegistry.keys().next().value!);
-    }
-    return files;
+    return registerAttachments(files);
   }));
+  register(channels.searchResearch, 1, (_event, [query]) => exclusive(async () => registerAttachments(await searchWikipedia(query, app.getVersion()))));
   register(channels.exportChat, 2, (_event, [id, format]) => exclusive(async () => {
     if (format !== 'markdown' && format !== 'json') throw new Error('Choose Markdown or JSON.');
     const chat = db.conversations.export(modelId(id));
@@ -309,7 +314,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
       : [`# ${chat.title}`, ...chat.messages.map((message) => [
         `## ${message.role === 'assistant' ? 'Assistant' : 'User'}`,
         ...(message.reasoning ? [`### Thinking\n\n${message.reasoning}`] : []), message.content,
-        ...(message.attachments ?? []).map((file) => `### Attached text: ${file.name}\n\n${file.text.split(/\r?\n/).map((line) => `    ${line}`).join('\n')}`),
+        ...(message.attachments ?? []).map((file) => `### Attached text: ${file.name}\n\n${file.source ? `Source: <${file.source.url}> (retrieved ${new Date(file.source.retrievedAt).toISOString()})\n\n` : ''}${file.text.split(/\r?\n/).map((line) => `    ${line}`).join('\n')}`),
         ...(message.images ?? []).map((picture) => `Attached image: ${picture.name} (${picture.width} × ${picture.height}). The JSON export contains its pixels.`),
       ].filter(Boolean).join('\n\n'))].join('\n\n');
     await writeFile(selected.filePath, `${body}\n`, { encoding: 'utf8', flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {

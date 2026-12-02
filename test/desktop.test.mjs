@@ -659,6 +659,86 @@ test('packaged Qwen chat shows genuine reasoning separately and restores it', { 
   } finally { await app.close(); }
 });
 
+test('installed opt-in research cites real Wikipedia sources and keeps inference local when offline', {
+  skip: !modelPath || process.env.LOCALLLM_TEST_RESEARCH !== '1', timeout: 90_000,
+}, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'localllm-research-'));
+  const storage = await mkdtemp(join(tmpdir(), 'localllm-research-storage-'));
+  const executablePath = resolve(process.env.LOCALLLM_EXE ?? 'release/win-unpacked/LocalLLM.exe');
+  const launch = () => _electron.launch({ executablePath, args: ['--user-data-dir=' + profile], timeout: 10_000 });
+  const prompt = 'Summarize SQLite using the attached source.';
+  let app = await launch();
+  try {
+    const page = await app.firstWindow();
+    const choose = (path) => app.evaluate(({ dialog }, value) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [value] });
+    }, path);
+    await choose(storage);
+    await page.getByRole('button', { name: 'Choose folder' }).click();
+    await page.getByRole('button', { name: 'Confirm folder' }).click();
+    await page.getByRole('button', { name: 'Folder confirmed' }).waitFor();
+    await choose(resolve(modelPath));
+    await page.getByRole('button', { name: 'Reference original GGUF' }).click();
+    await page.getByRole('button', { name: 'Finish without model' }).click();
+    await page.getByRole('heading', { name: 'Local chat' }).waitFor();
+    await app.evaluate(() => {
+      const original = globalThis.fetch;
+      globalThis.researchQueries = [];
+      globalThis.fetch = (input, options) => {
+        const url = input instanceof URL ? input : new URL(typeof input === 'string' ? input : input.url);
+        if (url.hostname === 'en.wikipedia.org') {
+          globalThis.researchQueries.push([...url.searchParams.entries()]);
+          if (globalThis.blockWikipedia) throw new Error('External network disabled in research acceptance.');
+        }
+        if (url.hostname === '127.0.0.1' && url.pathname === '/v1/chat/completions') globalThis.localResearchRequest = JSON.parse(options.body);
+        return original(input, options);
+      };
+    });
+    await page.getByRole('textbox', { name: 'Message', exact: true }).fill(prompt);
+    await page.getByRole('button', { name: 'Wikipedia research', exact: true }).click();
+    await page.getByText(/Search sends the query you enter here to Wikipedia/).waitFor();
+    assert.deepEqual(await app.evaluate(() => globalThis.researchQueries), []);
+    await page.getByRole('textbox', { name: 'Wikipedia search query', exact: true }).fill('SQLite');
+    await page.getByRole('button', { name: 'Search Wikipedia', exact: true }).click();
+    const citation = page.getByRole('link', { name: 'Open SQLite on Wikipedia', exact: true });
+    await citation.waitFor({ timeout: 18_000 });
+    assert.equal(await citation.getAttribute('href'), 'https://en.wikipedia.org/wiki/SQLite');
+    const [parameters] = await app.evaluate(() => globalThis.researchQueries);
+    assert.equal(new Map(parameters).get('gsrsearch'), 'SQLite');
+    assert.ok(!JSON.stringify(parameters).includes(prompt));
+    await page.getByRole('button', { name: 'Attach source SQLite', exact: true }).click();
+    await page.getByRole('button', { name: 'Close research', exact: true }).click();
+    assert.equal(await page.getByRole('textbox', { name: 'Message', exact: true }).inputValue(), prompt);
+    await app.evaluate(() => { globalThis.blockWikipedia = true; });
+    await page.getByRole('button', { name: 'Wikipedia research', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Wikipedia search query', exact: true }).fill('Relational database');
+    await page.getByRole('button', { name: 'Search Wikipedia', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: 'Wikipedia is unavailable' }).waitFor();
+    await page.getByRole('button', { name: 'Close research', exact: true }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).waitFor();
+    const [entry] = await page.evaluate(() => window.localLLM.chats(''));
+    const saved = await page.evaluate((id) => window.localLLM.chat(id), entry.id);
+    const [source] = saved.messages[0].attachments;
+    assert.equal(source.source.url, 'https://en.wikipedia.org/wiki/SQLite');
+    assert.ok(source.source.retrievedAt <= Date.now());
+    assert.ok(saved.messages[1].content.trim());
+    const request = await app.evaluate(() => globalThis.localResearchRequest);
+    assert.match(request.messages.at(-1).content, /https:\/\/en\.wikipedia\.org\/wiki\/SQLite/);
+    assert.ok(request.messages.at(-1).content.includes(JSON.stringify(source.text)));
+    assert.equal((await app.evaluate(() => globalThis.researchQueries)).length, 2);
+    console.log('Live SQLite article source retrieved, cited and used in real loopback inference with Wikipedia disabled.');
+  } finally { await app.close(); }
+
+  app = await launch();
+  try {
+    const page = await app.firstWindow();
+    await page.getByRole('button', { name: prompt, exact: true }).click();
+    await page.getByText('SQLite', { exact: true }).click();
+    assert.equal(await page.getByRole('link', { name: 'Open SQLite on Wikipedia', exact: true }).getAttribute('href'), 'https://en.wikipedia.org/wiki/SQLite');
+  } finally { await app.close(); }
+});
+
 test('starter download writes actual bytes, cancels, retries and verifies the GGUF', {
   skip: process.env.LOCALLLM_TEST_DOWNLOAD !== '1', timeout: 600_000,
 }, async () => {

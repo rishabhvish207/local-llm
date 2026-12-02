@@ -1,6 +1,7 @@
 import type { ChatMessage } from '../../../shared/desktop';
 import { Pencil, RotateCcw, Volume2 } from 'lucide-react';
 import { CopyText, Markdown } from './markdown';
+import { Citation } from './research';
 
 const labels = { finished: 'Finished', length: 'Output limit reached', stopped: 'Stopped', failed: 'Failed', timeout: 'Timeout', interrupted: 'Interrupted' };
 
@@ -17,7 +18,7 @@ export function ChatBubble({ message, streaming = false, recover, edit, regenera
     {message.reasoning && <details className="reasoning"><summary>{streaming ? 'Thinking · generating' : 'Thinking'}</summary><Markdown content={message.reasoning} streaming={streaming} /></details>}
     {message.role === 'assistant' ? <Markdown content={message.content} streaming={streaming} /> : <p className="prompt-text">{message.content}</p>}
     {!!message.attachments?.length && <div className="attachment-list">{message.attachments.map((file) => <details key={file.id}>
-      <summary>{file.name}</summary><pre>{file.text}</pre></details>)}</div>}
+      <summary>{file.name}</summary>{file.source && <Citation source={file.source} title={file.name} />}<pre>{file.text}</pre></details>)}</div>}
     {message.images?.map((image) => <figure className="message-image" key={image.id}><img src={image.dataUrl} alt={image.name} />
       <figcaption>{image.name} · {image.width} × {image.height}</figcaption></figure>)}
     {generation && <div className="generation-outcome" role={generation.reason === 'failed' || generation.reason === 'timeout' ? 'alert' : 'status'}>

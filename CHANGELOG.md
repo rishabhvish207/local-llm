@@ -11,6 +11,7 @@
 - Local PNG input with a verified vision model and projector, plus offline Windows desktop dictation into the message draft.
 - Optional sampling seeds in workspace defaults and per-model settings.
 - Local DOCX body text extraction with a source preview and attachment budget.
+- Opt-in Wikipedia source search with previews and citations saved with locally generated chats.
 
 ## 0.1.0 development builds
 

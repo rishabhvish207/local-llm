@@ -27,6 +27,6 @@ powershell.exe -NoProfile -File scripts/fetch-test-model.ps1
 powershell.exe -NoProfile -File scripts/test-installed.ps1 -WithModel
 ```
 
-Add `-WithDownload` to exercise a live download, cancellation, retry, and checksum verification in the actual installer. Add `-WithCatalog` to test live search and an additional small GGUF variant. `-WithVoice` exercises an installed Windows desktop voice. `-WithDictation` uses an installed English recognizer and feeds a generated waveform through Chromium’s test audio input. See [getting started](docs/GETTING_STARTED.md) for the installed workflow.
+Add `-WithDownload` to exercise a live download, cancellation, retry, and checksum verification in the actual installer. Add `-WithCatalog` to test live search and an additional small GGUF variant. `-WithVoice` exercises an installed Windows desktop voice. `-WithDictation` uses an installed English recognizer and feeds a generated waveform through Chromium’s test audio input. Add `-WithResearch` alongside `-WithModel` to test a live Wikipedia query, citation persistence, and local inference after the test blocks Wikipedia. See [getting started](docs/GETTING_STARTED.md) for the installed workflow.
 
 See [third-party notices](docs/THIRD_PARTY_NOTICES.md) for details about the bundled runtime.

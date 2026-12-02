@@ -191,3 +191,12 @@ h2, .panel > label { font-size: 16px; font-weight: 650; }
   .topbar { padding: 7px 10px; }
   .topbar .quiet { padding-inline: 6px; }
 }
+
+.research-panel { max-height: min(35vh, 300px); overflow: auto; margin: 0 0 0.65rem; }
+.research-panel .actions { align-items: center; }
+.research-panel input { flex: 1; min-width: 8rem; }
+.research-panel article { border-top: 1px solid var(--border); padding: 0.75rem 0; }
+.research-panel article p { margin: 0.4rem 0; }
+.source-citation { display: flex; gap: 0.5rem 1rem; flex-wrap: wrap; margin: 0.35rem 0; font-size: 0.85rem; }
+.source-citation a { color: var(--link); text-decoration: underline; }
+.source-citation time { color: var(--muted); }

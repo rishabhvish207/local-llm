@@ -3,6 +3,7 @@ import { cpus } from 'node:os';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { validateGeneration } from './generation';
 import { backupSections } from '../shared/desktop';
+import { researchSource } from '../shared/research-source';
 import type { BackupPreview, BackupSection } from '../shared/desktop';
 
 const limit = 24 * 1024 ** 2;
@@ -112,6 +113,7 @@ function checkedMessage(input: unknown): Row {
       id(file.id);
       if (ordinal(file.bytes) > 8192) throw new Error('An attachment exceeds the size limit.');
       text(file.text, 8192);
+      if (file.source !== undefined && !researchSource(file.source)) throw new Error('The backup contains an invalid research citation.');
     }
   }
   return { conversationId: id(row.conversationId), ordinal: ordinal(row.ordinal), role: row.role, content: text(row.content, 2 * 1024 ** 2),

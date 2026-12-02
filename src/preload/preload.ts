@@ -29,6 +29,7 @@ const desktop: DesktopApi = {
   benchmarkHistory: () => ipcRenderer.invoke(channels.benchmarkHistory),
   runtimeVersion: () => ipcRenderer.invoke(channels.runtimeVersion),
   pickAttachments: () => ipcRenderer.invoke(channels.pickAttachments),
+  searchResearch: (query) => ipcRenderer.invoke(channels.searchResearch, query),
   exportChat: (id, format) => ipcRenderer.invoke(channels.exportChat, id, format),
   exportBackup: (sections) => ipcRenderer.invoke(channels.exportBackup, sections),
   previewBackup: () => ipcRenderer.invoke(channels.previewBackup),
