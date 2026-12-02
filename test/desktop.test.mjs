@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, stat, statfs, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { _electron } from 'playwright';
 
@@ -415,6 +416,75 @@ test('installed workspace tests inference, streams through the renderer, and pre
     await page.getByRole('button', { name: `Remove ${copy.name}` }).click();
     await page.getByText('Removed the model registration.').waitFor();
     assert.equal((await stat(modelPath)).size, copy.bytes);
+  } finally { await app.close(); }
+});
+
+test('installed renderer recovers a partial reply after a crash and ignores stale generation events', {
+  skip: !modelPath, timeout: 60_000,
+}, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'localllm-renderer-crash-'));
+  const storage = await mkdtemp(join(tmpdir(), 'localllm-renderer-storage-'));
+  const executablePath = resolve(process.env.LOCALLLM_EXE ?? 'release/win-unpacked/LocalLLM.exe');
+  const app = await _electron.launch({ executablePath, args: ['--user-data-dir=' + profile], timeout: 10_000 });
+  const prompt = 'Continue the sequence. Start with the numbers from one to one hundred.';
+  try {
+    const page = await app.firstWindow();
+    const choose = (path) => app.evaluate(({ dialog }, value) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [value] });
+    }, path);
+    await choose(storage);
+    await page.getByRole('button', { name: 'Choose folder' }).click();
+    await page.getByRole('button', { name: 'Confirm folder' }).click();
+    await page.getByRole('button', { name: 'Folder confirmed' }).waitFor();
+    await choose(resolve(modelPath));
+    await page.getByRole('button', { name: 'Reference original GGUF' }).click();
+    await page.getByRole('button', { name: 'Finish without model' }).click();
+    await page.getByRole('heading', { name: 'Local chat' }).waitFor();
+    await app.evaluate(() => {
+      const fetchLocal = globalThis.fetch;
+      globalThis.fetch = (url, options) => {
+        if (new URL(url).pathname === '/v1/chat/completions') {
+          options = { ...options, body: JSON.stringify({ ...JSON.parse(options.body), ignore_eos: true }) };
+        }
+        return fetchLocal(url, options);
+      };
+    });
+    await page.getByRole('textbox', { name: 'Message', exact: true }).fill(prompt);
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.locator('.bubble.assistant .markdown').waitFor();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('workspace:chat-delta', {
+      operationId: 'cafe0000-0000-4000-8000-000000000001', type: 'answer', text: 'STALE TOKEN FROM FORMER CHAT',
+    }));
+    assert.doesNotMatch(await page.locator('.bubble.assistant').textContent(), /STALE TOKEN FROM FORMER CHAT/);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.forcefullyCrashRenderer());
+
+    const recovered = await app.evaluate(async ({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows()[0].webContents;
+      for (let attempt = 0; attempt < 80; attempt++) {
+        if (!contents.isCrashed() && !contents.isLoading()) {
+          try {
+            const rendered = await contents.executeJavaScript('document.body.textContent.includes("The workspace restarted after an interruption.")');
+            if (rendered) return true;
+          } catch { /* The Chromium document can change during the check. */ }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return false;
+    });
+    assert.equal(recovered, true, 'Expected the installed workspace to reload with the recovery notice');
+    const conversation = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.executeJavaScript(
+      "(async () => { const [item] = await window.localLLM.chats(''); return window.localLLM.chat(item.id); })()",
+    ));
+    assert.equal(conversation.messages[0].content, prompt);
+    assert.equal(conversation.messages[1].generation.reason, 'interrupted');
+    assert.ok(conversation.messages[1].content.trim(), 'Expected real tokens produced before the crash');
+    assert.doesNotMatch(conversation.messages[1].content, /STALE TOKEN FROM FORMER CHAT/);
+    const db = new DatabaseSync(join(profile, 'workspace.sqlite'), { readOnly: true });
+    try {
+      const events = db.prepare("SELECT operation, timestamp, reason, metrics FROM inference_log WHERE reason='interrupted'").all();
+      assert.ok(events.some((entry) => entry.operation && entry.reason === 'interrupted'));
+      assert.doesNotMatch(JSON.stringify(events), /Continue the sequence|STALE TOKEN FROM FORMER CHAT/);
+    } finally { db.close(); }
   } finally { await app.close(); }
 });
 

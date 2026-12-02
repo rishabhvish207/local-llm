@@ -35,7 +35,7 @@ let runtime: RuntimeManager | undefined;
 let activeTask: Promise<unknown> | undefined;
 let activeDownload: AbortController | undefined;
 let activeRelocation: AbortController | undefined;
-interface ActiveGeneration { id: string; stopped: boolean; finished?: Promise<GenerationResult> }
+interface ActiveGeneration { id: string; stopped: boolean; interrupted?: boolean; finished?: Promise<GenerationResult> }
 let activeGeneration: ActiveGeneration | undefined;
 let runtimeMaintenance = false;
 const speech = new WindowsSpeech();
@@ -506,7 +506,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     const messages: ChatMessage[] = [...base, prompt].map(({ role, content, attachments, images }) => ({ role, content: contextWithAttachments(content, attachments ?? []), images }));
     if (profile?.instructions) messages.unshift({ role: 'system', content: profile.instructions });
     const model = await library.get(modelId(id));
-    if (closing || operation.stopped) return { answer: '', reasoning: '', completion: { reason: 'stopped' } };
+    if (closing || operation.stopped) return { answer: '', reasoning: '', completion: { reason: operation.interrupted ? 'interrupted' : 'stopped' } };
     const settings = modelDefaults(model.id);
     const sidecar = projector(model.id);
     if (sidecar && !(await projectorAvailable(sidecar))) throw new Error('The paired projector is missing or changed. Pair it again in Models.');
@@ -518,7 +518,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     let next = 0;
     let nextCheckpoint = performance.now() + 850;
     const notify = (update: GenerationUpdate) => {
-      if (!sender.isDestroyed()) sender.send(channels.delta, { ...update, operationId: operation.id });
+      if (!operation.interrupted && !sender.isDestroyed()) sender.send(channels.delta, { ...update, operationId: operation.id });
     };
     const flush = () => {
       for (const type of ['answer', 'reasoning'] as const) {
@@ -527,7 +527,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
       }
     };
     try {
-      const result = await engine.chat(model.path, model.bytes, messages, (update) => {
+      const response = await engine.chat(model.path, model.bytes, messages, (update) => {
         if (update.type === 'status' || update.type === 'metrics') { notify(update); return; }
         pending[update.type] += update.text;
         accumulated[update.type] += update.text;
@@ -538,6 +538,9 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
         }
         if (now >= next) { next = now + 40; flush(); }
       }, { ...settings, temperature: profile?.temperature ?? settings.temperature }, model.metadata?.contextLength, false, sidecar);
+      const result = operation.interrupted
+        ? { ...response, completion: { ...response.completion, reason: 'interrupted' as const, detail: undefined } }
+        : response;
       if (checkpoint) db.conversations.updateExchange(checkpoint.conversation.id, checkpoint.ordinal, result);
       db.logInference(operation.id, result.completion);
       return { ...result, conversation: checkpoint?.conversation };
@@ -594,6 +597,7 @@ async function openWorkspace(): Promise<void> {
     details.mediaType === 'audio' && Date.now() < (microphone?.until ?? 0));
   session.defaultSession.on('will-download', (event) => event.preventDefault());
 
+  let recoveredWorkspace = false;
   ipcMain.handle(channels.status, async (event, ...args: unknown[]): Promise<DesktopStatus> => {
     requireWorkspace(event);
     if (args.length) throw new Error('Unexpected arguments.');
@@ -603,7 +607,7 @@ async function openWorkspace(): Promise<void> {
       version: app.getVersion(), os: version(), architecture: arch(),
       electron: process.versions.electron, node: process.versions.node, sqlite: db.getVersion(),
       processor: processors[0]?.model.trim() ?? 'Unavailable', logicalCores: processors.length,
-      memoryBytes: totalmem(), dataFreeBytes: disk.bavail * disk.bsize, theme: db.getTheme(),
+      memoryBytes: totalmem(), dataFreeBytes: disk.bavail * disk.bsize, theme: db.getTheme(), recoveredWorkspace,
     };
   });
   ipcMain.handle(channels.theme, (event, ...args: unknown[]) => {
@@ -625,12 +629,21 @@ async function openWorkspace(): Promise<void> {
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault());
   window.webContents.on('will-attach-webview', (event) => event.preventDefault());
   window.webContents.on('render-process-gone', () => {
+    if (closing) return;
+    recoveredWorkspace = true;
     microphone = undefined;
+    speech.cancel();
     speech.cancelRecognition();
-    db.logInference(activeGeneration?.id ?? null, { reason: 'interrupted' });
-    if (activeGeneration) activeGeneration.stopped = true;
+    const current = activeGeneration;
+    if (current) {
+      current.interrupted = true;
+      current.stopped = true;
+    }
     runtime?.cancel();
-    if (!closing && window && !window.isDestroyed()) window.webContents.reload();
+    db.logInference(current?.id ?? null, { reason: 'interrupted' });
+    void Promise.resolve(current?.finished).catch(() => undefined).then(() => {
+      if (!closing && window && !window.isDestroyed()) window.webContents.reload();
+    });
   });
   window.once('ready-to-show', () => window?.show());
   await window.loadURL(desktopUrl);

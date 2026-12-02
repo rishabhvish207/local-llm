@@ -72,6 +72,7 @@ function App() {
     }, () => undefined);
     void Promise.all([window.localLLM.status(), window.localLLM.setup(), window.localLLM.chats(''), window.localLLM.profiles()]).then(([system, initial, chats, savedProfiles]) => {
       setStatus(system);
+      if (system.recoveredWorkspace) setNotice('The workspace restarted after an interruption. Open your saved chat to review the last reply.');
       setSetup(initial);
       setHistory(chats);
       setProfiles(savedProfiles);

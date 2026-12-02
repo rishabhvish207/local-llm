@@ -265,6 +265,7 @@ export interface DesktopStatus {
   memoryBytes: number;
   dataFreeBytes: number;
   theme: Theme;
+  recoveredWorkspace?: boolean;
 }
 
 export interface DesktopApi {

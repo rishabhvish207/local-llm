@@ -12,6 +12,7 @@
 - Optional sampling seeds in workspace defaults and per-model settings.
 - Local DOCX body text extraction with a source preview and attachment budget.
 - Opt-in Wikipedia source search with previews and citations saved with locally generated chats.
+- Workspace recovery after a renderer crash, with saved partial output and a recovery notice.
 
 ## 0.1.0 development builds
 
