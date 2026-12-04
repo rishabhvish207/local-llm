@@ -27,3 +27,5 @@ docs/_internal/
 *.bundle
 test-results/
 playwright-report/
+
+docs/

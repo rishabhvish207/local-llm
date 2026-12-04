@@ -27,7 +27,7 @@ powershell.exe -NoProfile -File scripts/fetch-test-model.ps1
 powershell.exe -NoProfile -File scripts/test-installed.ps1 -WithModel
 ```
 
-Add `-WithDownload` to exercise a live download, cancellation, retry, and checksum verification in the actual installer. Add `-WithCatalog` to test live search and an additional small GGUF variant. `-WithVoice` exercises an installed Windows desktop voice. `-WithDictation` uses an installed English recognizer and feeds a generated waveform through Chromium’s test audio input. Add `-WithResearch` alongside `-WithModel` to test a live Wikipedia query, citation persistence, and local inference after the test blocks Wikipedia. See [getting started](docs/GETTING_STARTED.md) for the installed workflow.
+Add `-WithDownload` to exercise a live download, cancellation, retry, and checksum verification in the actual installer. Add `-WithCatalog` to test live search and an additional small GGUF variant. `-WithVoice` exercises an installed Windows desktop voice. `-WithDictation` uses an installed English recognizer and feeds a generated waveform through Chromium’s test audio input. Add `-WithResearch` alongside `-WithModel` to test a live Wikipedia query, citation persistence, and local inference after the test blocks Wikipedia.
 
 ## Release verification
 
@@ -35,4 +35,6 @@ On Windows with an NVIDIA driver, `npm run test:gpu` runs comparable live CPU, h
 
 Tags matching the package version run the release workflow. It attaches the tested installer and SHA-256 checksums to a draft. A Linux AppImage is included only if its packaged CPU inference and SQLite smoke test passes. Public publication requires approval for that repository. Windows desktop speech and DOCX extraction remain Windows features.
 
-See [third-party notices](docs/THIRD_PARTY_NOTICES.md) for details about the bundled runtime.
+## Runtime licenses
+
+The installer includes the [llama.cpp MIT license](https://github.com/ggml-org/llama.cpp/blob/b12900/LICENSE) and the bundled runtime's license notices. Windows CUDA builds include the [NVIDIA CUDA Toolkit license](https://docs.nvidia.com/cuda/archive/12.4.1/pdf/EULA.pdf) alongside the CUDA Runtime and cuBLAS redistributables. Drivers are provided by the operating system or device vendor.
