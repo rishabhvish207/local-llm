@@ -19,7 +19,7 @@ test(`Windows installer upgrade ${phase ?? 'unselected'}`, { skip: !root || !exe
     if (phase === 'seed') {
       await page.getByRole('heading', { name: 'Set up LocalLLM' }).waitFor();
       const status = await page.evaluate(() => window.localLLM.status());
-      assert.equal(status.version, '0.1.0');
+      assert.equal(status.version, process.env.LOCALLLM_UPGRADE_BASELINE_VERSION);
       await choose(modelParent);
       await page.getByRole('button', { name: 'Choose folder' }).click();
       await page.getByRole('button', { name: 'Confirm folder' }).click();
@@ -37,7 +37,10 @@ test(`Windows installer upgrade ${phase ?? 'unselected'}`, { skip: !root || !exe
         const [model] = setup.models;
         const profile = await window.localLLM.saveProfile(null, { name: 'Upgrade test profile', instructions: 'Keep replies short.', modelId: model.id, temperature: null });
         await window.localLLM.setTheme('light');
-        return { chat: await window.localLLM.chat(chat.id), model, profile, library: setup.library.path };
+        const generation = typeof window.localLLM.generationSettings === 'function'
+          ? await window.localLLM.saveGenerationSettings({ ...await window.localLLM.generationSettings(), maxTokens: 224 })
+          : undefined;
+        return { chat: await window.localLLM.chat(chat.id), model, profile, library: setup.library.path, generation };
       });
       assert.ok(expected.chat.messages.at(-1).content);
       await writeFile(expectedPath, JSON.stringify(expected), { flag: 'wx' });
@@ -46,7 +49,7 @@ test(`Windows installer upgrade ${phase ?? 'unselected'}`, { skip: !root || !exe
       const expected = JSON.parse(await readFile(expectedPath, 'utf8'));
       await page.getByRole('heading', { name: 'Local chat' }).waitFor();
       const status = await page.evaluate(() => window.localLLM.status());
-      assert.equal(status.version, '0.2.0');
+      assert.equal(status.version, process.env.LOCALLLM_UPGRADE_TARGET_VERSION);
       assert.equal(status.theme, 'light');
       const migrated = await page.evaluate(async (fixture) => ({
         chat: await window.localLLM.chat(fixture.chat.id),
@@ -58,8 +61,13 @@ test(`Windows installer upgrade ${phase ?? 'unselected'}`, { skip: !root || !exe
       assert.equal(migratedModel.path, expected.model.path);
       assert.equal(migratedModel.available, true);
       assert.deepEqual(migrated.profiles[0], expected.profile);
-      assert.deepEqual(migrated.chat.messages.map(({ role, content }) => ({ role, content })), expected.chat.messages);
-      assert.equal((await stat(join(profile, 'workspace.sqlite.before-v6.backup'))).isFile(), true);
+      const text = (messages) => messages.map(({ role, content }) => ({ role, content }));
+      assert.deepEqual(text(migrated.chat.messages), text(expected.chat.messages));
+      if (expected.generation) {
+        assert.deepEqual(await page.evaluate(() => window.localLLM.generationSettings()), expected.generation);
+      } else {
+        assert.equal((await stat(join(profile, 'workspace.sqlite.before-v6.backup'))).isFile(), true);
+      }
       await page.getByRole('button', { name: expected.chat.title, exact: true }).click();
       await page.getByRole('textbox', { name: 'Message' }).fill('Continue with another brief greeting.');
       await page.getByRole('button', { name: 'Send' }).click();

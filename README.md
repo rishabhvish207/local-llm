@@ -2,7 +2,7 @@
 
 LocalLLM is a Windows desktop application for running local AI models. The project is in active development.
 
-The Windows package includes the llama.cpp CPU runtime. First-run setup measures free space, lets you choose a model library, and tests a GGUF with real inference. The model library supports managed copies, external references, and Hugging Face discovery with verified downloads. Local chat streams Markdown, retains partial replies when stopped, and displays reasoning supplied by compatible models. SQLite stores settings, model registrations, chat history, and profiles. Use Temporary chat for a conversation that stays in memory.
+The Windows installer includes the llama.cpp CPU runtime. The GPU build includes CUDA 12.4 and Vulkan. Auto uses a compatible device when available and can fall back to CPU. First-run setup measures free space, lets you choose a model library, and tests a GGUF with real inference. The model library supports managed copies, external references, and Hugging Face discovery with verified downloads. Local chat streams Markdown, retains partial replies when stopped, and displays reasoning supplied by compatible models. SQLite stores settings, model registrations, chat history, and profiles. Use Temporary chat for a conversation that stays in memory.
 
 The current package is unsigned. Windows may identify its publisher as unknown or display a SmartScreen warning.
 
@@ -14,7 +14,7 @@ Use Node.js 22.12 or later and PowerShell. The build downloads dependencies and 
 
 ```powershell
 npm ci
-powershell.exe -NoProfile -File scripts/fetch-runtime.ps1
+powershell.exe -NoProfile -File scripts/fetch-runtime.ps1 -WithCuda -WithVulkan
 npm run typecheck
 npm run package:win
 npm run test:desktop
@@ -28,5 +28,11 @@ powershell.exe -NoProfile -File scripts/test-installed.ps1 -WithModel
 ```
 
 Add `-WithDownload` to exercise a live download, cancellation, retry, and checksum verification in the actual installer. Add `-WithCatalog` to test live search and an additional small GGUF variant. `-WithVoice` exercises an installed Windows desktop voice. `-WithDictation` uses an installed English recognizer and feeds a generated waveform through Chromium’s test audio input. Add `-WithResearch` alongside `-WithModel` to test a live Wikipedia query, citation persistence, and local inference after the test blocks Wikipedia. See [getting started](docs/GETTING_STARTED.md) for the installed workflow.
+
+## Release verification
+
+On Windows with an NVIDIA driver, `npm run test:gpu` runs comparable live CPU, hybrid, maximum-GPU, automatic, and manual-layer tests against the cached starter GGUF. To repeat the comparison inside the NSIS-installed app, add `-WithGpu` to `scripts/test-installed.ps1` after building with the GPU resources.
+
+Tags matching the package version run the release workflow. It attaches the tested installer and SHA-256 checksums to a draft. A Linux AppImage is included only if its packaged CPU inference and SQLite smoke test passes. Public publication requires approval for that repository. Windows desktop speech and DOCX extraction remain Windows features.
 
 See [third-party notices](docs/THIRD_PARTY_NOTICES.md) for details about the bundled runtime.

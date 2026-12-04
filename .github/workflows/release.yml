@@ -1,0 +1,105 @@
+name: Versioned release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify the release version
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -ne "v$version" -or $version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw 'The tag must match package.json.' }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: powershell.exe -NoProfile -File scripts/fetch-runtime.ps1 -WithCuda -WithVulkan
+      - run: powershell.exe -NoProfile -File scripts/fetch-test-model.ps1
+      - run: npm run package:win
+      - name: Install, run actual GGUF inference, and uninstall
+        run: powershell.exe -NoProfile -File scripts/test-installed.ps1 -WithModel
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-release
+          path: release/*-Setup.exe
+          if-no-files-found: error
+          retention-days: 7
+  linux:
+    uses: ./.github/workflows/linux.yml
+  publish:
+    needs: [windows, linux]
+    if: ${{ always() && needs.windows.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-release
+          path: release-assets
+      - uses: actions/download-artifact@v8
+        if: ${{ needs.linux.result == 'success' }}
+        with:
+          name: linux-release
+          path: release-assets
+      - name: Attach checksums and verified installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          PUBLIC_RELEASE_APPROVED: ${{ vars.PUBLIC_RELEASE_APPROVED }}
+          LINUX_RESULT: ${{ needs.linux.result }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tag="$GITHUB_REF_NAME"
+          cd release-assets
+          assets=(*-Setup.exe *.AppImage)
+          sha256sum -- "${assets[@]}" > SHA256SUMS.txt
+
+          cat > notes.md <<'NOTES'
+          ## LocalLLM
+
+          This release adds the unified workspace sidebar and conversation menus, remembered model choices, and hardware-aware execution settings.
+
+          - Windows x64 uses a per-user NSIS installer with CPU, CUDA 12.4, and Vulkan runtimes. CUDA or Vulkan requires a compatible graphics driver. Windows installation and real CPU inference were tested in the release workflow.
+          - The Windows installer is unsigned and may show an unknown publisher.
+          - Installers contain llama.cpp. Import a compatible GGUF or download one in the app before chatting offline.
+          - Verify each installer using the corresponding entry in SHA256SUMS.txt.
+          NOTES
+          if [[ "$LINUX_RESULT" == success ]]; then
+            printf '%s\n' '- Linux x64 AppImage passed startup, file import, SQLite persistence, and real CPU inference on the CI runner. Physical Linux GPU acceleration is unverified. Windows speech and DOCX extraction are platform-specific.' >> notes.md
+          else
+            printf '%s\n' '- This release contains Windows only. The Linux AppImage did not pass its release gate.' >> notes.md
+          fi
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+            gh release upload "$tag" "${assets[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" "${assets[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --draft --title "LocalLLM ${tag#v}" --notes-file notes.md
+          fi
+          if [[ "$REPOSITORY_PRIVATE" == false && "$PUBLIC_RELEASE_APPROVED" == true ]]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          else
+            echo "Release retained as a draft pending publication approval."
+          fi

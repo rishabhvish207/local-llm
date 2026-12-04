@@ -11,6 +11,8 @@ $existing = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Unins
     Get-ItemProperty | Where-Object DisplayName -eq 'LocalLLM'
 if ($existing) { throw 'An existing per-user LocalLLM installation is present. Use an isolated Windows account for this test.' }
 New-Item -ItemType Directory -Path $sandbox -Force | Out-Null
+$env:LOCALLLM_UPGRADE_BASELINE_VERSION = (Get-Item -LiteralPath $baseline).VersionInfo.ProductVersion
+$env:LOCALLLM_UPGRADE_TARGET_VERSION = $version
 $env:LOCALLLM_UPGRADE_ROOT = $sandbox
 $env:LOCALLLM_EXE = Join-Path $install 'LocalLLM.exe'
 $env:LOCALLLM_TEST_MODEL = Join-Path $project '.cache/SmolLM2-135M-Instruct-Q4_K_M.gguf'

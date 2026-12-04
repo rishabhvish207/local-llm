@@ -7,23 +7,55 @@ files:
   - dist/**
   - package.json
 asar: true
-extraResources:
-  - from: resources/llama/win32-x64
-    to: llama/win32-x64
-    filter:
-      - llama-server.exe
-      - 'ggml*.dll'
-      - libomp.dll
-      - llama.dll
-      - llama-common.dll
-      - llama-server-impl.dll
-      - mtmd.dll
-      - LICENSE-LLVM-OpenMP
-      - '*.txt'
 win:
   target: nsis
+  extraResources:
+    - from: resources/llama/win32-x64
+      to: llama/win32-x64
+      filter:
+        - llama-server.exe
+        - 'ggml*.dll'
+        - libomp.dll
+        - llama.dll
+        - llama-common.dll
+        - llama-server-impl.dll
+        - mtmd.dll
+        - 'LICENSE*'
+        - '*.txt'
+        - 'cuda/llama-server.exe'
+        - 'cuda/ggml*.dll'
+        - 'cuda/libomp.dll'
+        - 'cuda/llama.dll'
+        - 'cuda/llama-common.dll'
+        - 'cuda/llama-server-impl.dll'
+        - 'cuda/mtmd.dll'
+        - 'cuda/cublas*.dll'
+        - 'cuda/cudart*.dll'
+        - 'cuda/*LICENSE*'
+        - 'vulkan/llama-server.exe'
+        - 'vulkan/ggml*.dll'
+        - 'vulkan/libomp.dll'
+        - 'vulkan/llama.dll'
+        - 'vulkan/llama-common.dll'
+        - 'vulkan/llama-server-impl.dll'
+        - 'vulkan/mtmd.dll'
+        - 'vulkan/*LICENSE*'
 nsis:
   oneClick: true
   perMachine: false
   deleteAppDataOnUninstall: false
-  artifactName: LocalLLM-${version}-Windows-${arch}-Setup.${ext}
+  artifactName: ${productName}-${version}-Windows-${arch}-Setup.${ext}
+linux:
+  target: AppImage
+  category: Utility
+  artifactName: ${productName}-${version}-Linux-${arch}.${ext}
+  extraResources:
+    - from: resources/llama/linux-x64
+      to: llama/linux-x64
+      filter:
+        - llama-server
+        - '*.so*'
+        - '*LICENSE*'
+        - 'vulkan/llama-server'
+        - 'vulkan/*.so*'
+        - 'vulkan/*LICENSE*'

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Added CPU-only, hybrid, maximum GPU, automatic and advanced execution with CUDA and Vulkan device probes, observed layer placement and safe CPU fallback.
+- Added comparable per-mode benchmarks and persistent model preferences with chat and profile precedence.
+- Replaced top navigation with a collapsible workspace sidebar, searchable history and keyboard-accessible conversation menus.
+- Moved profile creation to an explicit editor, made GGUF variants collapsible, and selected the dictation language automatically.
+- Added versioned Windows release packaging, checksum assets and a separate Linux AppImage verification gate.
+
 ## 0.2.0 development builds
 
 - Configurable output limits and token-aware context budgeting, with explicit completion states and recoverable partial replies.

@@ -1,0 +1,41 @@
+name: Linux AppImage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: bash scripts/fetch-runtime-linux.sh
+      - run: bash scripts/fetch-test-model-linux.sh
+      - run: npm run package:linux
+      - name: Run real inference from the AppImage
+        shell: bash
+        run: |
+          export LOCALLLM_EXE="$(realpath release/*.AppImage)"
+          xvfb-run -a node --test test/linux-appimage.test.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-release
+          path: release/*.AppImage
+          if-no-files-found: error
+          retention-days: 7

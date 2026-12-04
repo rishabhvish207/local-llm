@@ -1,4 +1,4 @@
-param([switch]$WithModel, [switch]$WithDownload, [switch]$WithCatalog, [switch]$WithReasoning, [switch]$WithVoice, [switch]$WithDictation, [switch]$WithVision, [switch]$WithResearch, [switch]$Screenshots)
+param([switch]$WithModel, [switch]$WithDownload, [switch]$WithCatalog, [switch]$WithReasoning, [switch]$WithVoice, [switch]$WithDictation, [switch]$WithVision, [switch]$WithResearch, [switch]$WithGpu, [switch]$Screenshots)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $project
@@ -11,7 +11,8 @@ if ($existingUninstallers) { throw 'A per-user LocalLLM installation already exi
 $run = Start-Process -FilePath $installer -ArgumentList "/S /D=$install" -Wait -PassThru -WindowStyle Hidden
 if ($run.ExitCode -ne 0) { throw "Installer exited with $($run.ExitCode)" }
 $env:LOCALLLM_EXE = Join-Path $install 'LocalLLM.exe'
-if ($WithModel) { $env:LOCALLLM_TEST_MODEL = Join-Path $project '.cache/SmolLM2-135M-Instruct-Q4_K_M.gguf' }
+if ($WithGpu) { $env:LOCALLLM_TEST_GPU = '1' }
+if ($WithModel -or $WithGpu) { $env:LOCALLLM_TEST_MODEL = Join-Path $project '.cache/SmolLM2-135M-Instruct-Q4_K_M.gguf' }
 if ($WithDownload) { $env:LOCALLLM_TEST_DOWNLOAD = '1' }
 if ($WithCatalog) { $env:LOCALLLM_TEST_CATALOG = '1' }
 if ($WithReasoning) { $env:LOCALLLM_TEST_REASONING = Join-Path $project '.cache/Qwen3-0.6B-Q4_K_M.gguf' }
