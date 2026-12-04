@@ -1,14 +1,17 @@
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { access, writeFile, unlink } from 'node:fs/promises';
+import { access, open, writeFile, unlink } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { freemem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { generationDefaults } from '../shared/desktop';
-import type { ChatMessage, GenerationMetrics, GenerationSettings, GenerationUpdate, InferenceResult, RuntimeStatus } from '../shared/desktop';
+import { executionDefaults, generationDefaults } from '../shared/desktop';
+import type { ChatMessage, GenerationMetrics, GenerationSettings, GenerationUpdate, GgufMetadata, InferenceResult, RuntimeExecution, RuntimeStatus } from '../shared/desktop';
 import { readChatStream } from './chat-stream';
+import { readMetadata } from './gguf';
+import { backendOrder, makePlacement, MiB, observePlacement, placementArgs, probeDevice, runtimeEnvironment } from './runtime-backends';
+import type { Placement } from './runtime-backends';
 
 const loopback = '127.0.0.1';
 
@@ -36,6 +39,8 @@ interface RuntimeProcess {
   projectorPath?: string;
   context: number;
   threads: number;
+  settingsKey: string;
+  execution: RuntimeExecution;
   exited: Promise<number | null>;
   failure?: Error;
 }
@@ -51,13 +56,14 @@ export class RuntimeManager {
 
   async status(): Promise<RuntimeStatus> {
     const available = await access(this.executable).then(() => true, () => false);
-    return { available, phase: this.phase, backend: 'CPU' };
+    const execution = this.server?.execution;
+    return { available, phase: this.phase, backend: execution?.backend ?? 'CPU', execution };
   }
 
   async versionLabel(): Promise<string | null> {
     if (this.version) return this.version;
     const value = await new Promise<string | null>((resolve) => {
-      execFile(this.executable, ['--version'], { windowsHide: true, cwd: dirname(this.executable), timeout: 4_000, maxBuffer: 8192 }, (error, stdout, stderr) => {
+      execFile(this.executable, ['--version'], { windowsHide: true, cwd: dirname(this.executable), env: runtimeEnvironment(this.executable), timeout: 4_000, maxBuffer: 8192 }, (error, stdout, stderr) => {
         resolve(error ? null : `${stdout}\n${stderr}`.match(/^version: ([^\r\n]+)$/m)?.[1]?.trim() ?? null);
       });
     });
@@ -85,11 +91,64 @@ export class RuntimeManager {
     if (!(await wait())) throw new Error('The managed runtime has not exited. Retry after its process closes.');
   }
 
-  private async start(modelPath: string, bytes: number, context: number, threads: number, signal: AbortSignal, projectorPath?: string): Promise<RuntimeProcess> {
-    if (this.server?.modelPath === modelPath && this.server.projectorPath === projectorPath && this.server.context === context && this.server.threads === threads && this.phase === 'ready') return this.server;
+  private async start(modelPath: string, bytes: number, context: number, settings: GenerationSettings, signal: AbortSignal, projector?: { path: string; bytes: number }): Promise<RuntimeProcess> {
+    const requested = settings.execution ?? executionDefaults;
+    const settingsKey = JSON.stringify(requested);
+    const projectorPath = projector?.path;
+    const { threads } = settings;
+    if (this.server?.modelPath === modelPath && this.server.projectorPath === projectorPath && this.server.context === context &&
+        this.server.threads === threads && this.server.settingsKey === settingsKey && this.phase === 'ready') return this.server;
     await this.stopChild();
-    if (bytes + 256 * 1024 ** 2 > freemem()) throw new Error('This model may exceed available RAM. Close other applications or use a smaller GGUF.');
+    const backends = backendOrder(requested);
+    const model = await open(modelPath, 'r');
+    let metadata: GgufMetadata;
+    try {
+      const prefix = Buffer.alloc(Math.min(bytes, 2 * MiB));
+      const { bytesRead } = await model.read(prefix, 0, prefix.length, 0);
+      metadata = readMetadata(prefix.subarray(0, bytesRead));
+    } finally { await model.close(); }
+    const hostBytes = freemem();
+    let fallback: string | undefined;
+    for (const backend of backends) {
+      const devices = await probeDevice(this.executable, backend, signal);
+      signal.throwIfAborted();
+      if (!devices.length) { fallback = backend + ' runtime or compatible driver unavailable.'; continue; }
+      for (const device of devices) {
+        const plan = makePlacement(requested, metadata, bytes, context, projector?.bytes ?? 0, device);
+        if (plan.layers < 1 || plan.hostBytes > hostBytes) {
+          fallback = backend + ' could not fit this model and context in available RAM and VRAM.';
+          continue;
+        }
+        const reduced = Math.floor(plan.layers / 2);
+        for (const count of [plan.layers, ...(reduced > 0 ? [reduced] : [])]) {
+          // A smaller GPU allocation moves model data and cache back to system RAM.
+          const candidate = count === plan.layers ? plan : makePlacement({ ...requested, mode: 'advanced', layers: count }, metadata, bytes, context, projector?.bytes ?? 0, device);
+          if (candidate.hostBytes > freemem()) continue;
+          const execution: RuntimeExecution = {
+            mode: requested.mode, backend, device: device.label, requestedLayers: plan.layers,
+            deviceTotalMiB: device.totalMiB, deviceFreeMiB: device.freeMiB, hostFreeMiB: Math.floor(freemem() / MiB), fallback,
+          };
+          try {
+            return await this.launch(modelPath, context, threads, settingsKey, candidate, execution, signal, projectorPath);
+          } catch {
+            signal.throwIfAborted();
+            fallback = backend + ' could not load with ' + count + ' GPU layers. Update the GPU driver or lower the context or layer count.';
+          }
+        }
+      }
+    }
+    const cpu = makePlacement(requested, metadata, bytes, context, projector?.bytes ?? 0);
+    if (cpu.hostBytes > freemem()) throw new Error((fallback ? fallback + ' ' : '') + 'CPU inference may exceed available RAM. Close other applications, reduce context, or choose a smaller GGUF.');
     await access(this.executable).catch(() => { throw new Error('The bundled CPU runtime is missing. Reinstall LocalLLM to repair it.'); });
+    return this.launch(modelPath, context, threads, settingsKey, cpu, {
+      mode: requested.mode, backend: 'CPU', requestedLayers: 0, gpuLayers: 0,
+      cpuLayers: metadata.blockCount === undefined ? undefined : metadata.blockCount + 1, hostFreeMiB: Math.floor(freemem() / MiB), fallback,
+    }, signal, projectorPath);
+  }
+
+  private async launch(modelPath: string, context: number, threads: number, settingsKey: string, placement: Placement,
+    execution: RuntimeExecution, signal: AbortSignal, projectorPath?: string): Promise<RuntimeProcess> {
+    const executable = placement.device?.executable ?? this.executable;
 
     this.phase = 'loading';
     let keyPath: string | undefined;
@@ -103,19 +162,26 @@ export class RuntimeManager {
       const file = await writeFile(candidateKey, key, { flag: 'wx', mode: 0o600 }).then(() => candidateKey);
       keyPath = file;
       signal.throwIfAborted();
-      const child = spawn(this.executable, [
+      const child = spawn(executable, [
         '--host', loopback, '--port', String(port), '--model', modelPath, '--alias', alias,
-        '--api-key-file', file, '--no-webui', '--no-webui-mcp-proxy', '--n-gpu-layers', '0',
+        '--api-key-file', file, '--no-webui', '--no-webui-mcp-proxy', '--log-verbosity', '4', ...placementArgs(placement),
         '--ctx-size', String(context), '--threads', String(threads), '--parallel', '1', '--reasoning-format', 'deepseek',
         ...(projectorPath ? ['--mmproj', projectorPath, '--no-mmproj-offload', '--image-max-tokens', '768'] : []),
       ], {
-        cwd: dirname(this.executable), windowsHide: true, stdio: 'ignore',
-        env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, TEMP: process.env.TEMP, TMP: process.env.TMP },
+        cwd: dirname(executable), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: runtimeEnvironment(executable),
       });
-      const owned: RuntimeProcess = { child, endpoint: `http://${loopback}:${port}`, key, alias, modelPath, projectorPath, context, threads,
+      const owned: RuntimeProcess = { child, endpoint: `http://${loopback}:${port}`, key, alias, modelPath, projectorPath, context, threads, settingsKey, execution,
         exited: new Promise((resolve) => child.once('close', resolve)) };
       this.server = server = owned;
-      child.on('error', () => { owned.failure = new Error('Windows could not start or signal the managed runtime.'); });
+      for (const output of [child.stdout, child.stderr]) {
+        let pending = '';
+        output.setEncoding('utf8').on('data', (chunk: string) => {
+          const lines = (pending + chunk).split('\n');
+          pending = (lines.pop() ?? '').slice(-4096);
+          if (this.phase === 'loading') for (const line of lines) observePlacement(line, execution);
+        });
+      }
+      child.on('error', () => { owned.failure = new Error('The operating system could not start or signal the managed runtime.'); });
       void owned.exited.then((code) => {
         owned.failure ??= new Error(`The managed runtime exited (${code ?? 'terminated'}).`);
         if (this.server === owned) { this.server = undefined; this.phase = 'idle'; }
@@ -128,6 +194,9 @@ export class RuntimeManager {
         if (health?.ok) {
           const models = await this.request(owned, '/v1/models', check).then(async (r) => r.ok ? await r.json() : undefined).catch(() => undefined) as { data?: { id?: string }[] } | undefined;
           if (models?.data?.some(({ id }) => id === alias) && !owned.failure) {
+            if (placement.device && (!execution.gpuLayers || (execution.mode === 'hybrid' && !execution.cpuLayers))) {
+              throw new Error('The runtime did not verify the requested GPU layer placement.');
+            }
             this.phase = 'ready';
             return owned;
           }
@@ -178,7 +247,7 @@ export class RuntimeManager {
 
   async verifyProjector(modelPath: string, bytes: number, projector: { path: string; bytes: number }, settings: GenerationSettings, modelContext?: number): Promise<void> {
     const signal = AbortSignal.timeout(180_000);
-    const server = await this.start(modelPath, bytes + projector.bytes, Math.min(settings.context, modelContext ?? settings.context), settings.threads, signal, projector.path);
+    const server = await this.start(modelPath, bytes, Math.min(settings.context, modelContext ?? settings.context), settings, signal, projector);
     if (!(await this.supportsVision(server, signal))) {
       await this.stopChild();
       throw new Error('The model and projector did not expose a vision-capable runtime. Use the matching projector for this model.');
@@ -205,12 +274,13 @@ export class RuntimeManager {
       timer.unref();
     };
     const result = (reason: InferenceResult['completion']['reason'], detail?: string): InferenceResult => ({
-      answer, reasoning, completion: { reason, detail, metrics: { ...metrics, durationMs: Math.round(performance.now() - requestStarted) } },
+      answer, reasoning, completion: { reason, detail, execution: server?.execution, metrics: { ...metrics, durationMs: Math.round(performance.now() - requestStarted) } },
     });
     try {
       const context = Math.min(settings.context, modelContext ?? settings.context);
       onUpdate({ type: 'status', stage: 'loading' });
-      server = await this.start(modelPath, modelBytes + (projector?.bytes ?? 0), context, settings.threads, controller.signal, projector?.path);
+      server = await this.start(modelPath, modelBytes, context, settings, controller.signal, projector);
+      onUpdate({ type: 'execution', execution: { ...server.execution } });
       const signal = AbortSignal.any([controller.signal, inactivity.signal]);
       watchActivity();
       onUpdate({ type: 'status', stage: 'budgeting' });
@@ -244,7 +314,7 @@ export class RuntimeManager {
         stream: true, stream_options: { include_usage: true },
         max_tokens: budget, temperature: settings.temperature, top_p: settings.topP, top_k: settings.topK,
         ...(settings.seed === undefined ? {} : { seed: settings.seed }),
-        ...(benchmark ? { cache_prompt: false, seed: 12345, timings_per_token: true } : {}),
+        ...(benchmark ? { cache_prompt: false, seed: 12345, timings_per_token: true, ignore_eos: true } : {}),
       });
       if (!response.ok || !response.body) throw new Error(`The model could not generate a response (HTTP ${response.status}).`);
       const finish = await readChatStream(response.body, (fragment) => {
@@ -258,8 +328,14 @@ export class RuntimeManager {
     } catch (error) {
       if (controller.signal.aborted) return result('stopped');
       if (inactivity.signal.aborted || (error instanceof Error && error.name === 'TimeoutError')) return result('timeout', 'The runtime stopped responding.');
-      if (server?.failure) return result('failed', server.failure.message);
-      if (error instanceof TypeError) return result('failed', 'The local inference connection was interrupted.');
+      if (server?.failure || error instanceof TypeError) {
+        const detail = server?.failure?.message ?? 'The local inference connection was interrupted.';
+        if (server && this.server === server) {
+          try { await this.stopChild(); }
+          catch { return result('failed', 'The interrupted runtime has not exited. Retry after it closes.'); }
+        }
+        return result('failed', detail);
+      }
       return result('failed', error instanceof Error ? error.message : 'The generation failed.');
     } finally {
       clearTimeout(timer);

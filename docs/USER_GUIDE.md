@@ -12,11 +12,15 @@ Use **Find GGUF models** to send a search to Hugging Face. Open a repository’s
 
 ## Chat and appearance
 
-Select a model, type a message, then choose **Send**. Use **Stop** to cancel an ongoing generation. Open a saved conversation from **Chat history**, or use **Temporary chat** to keep one in memory. You can search messages, rename chats, and pin frequently used conversations. Use **Settings** to choose dark, light, or Windows appearance, or reopen the setup tools.
+Select a model, type a message, then choose **Send**. Use **Stop** to cancel an ongoing generation. Open a saved conversation from **Chat history**, or use **Temporary chat** to keep one in memory. Use **Search chats** in the sidebar to search titles and messages. The three-dot menu beside each chat handles rename, pin, export, and delete. Use the keyboard to open a menu, move with the arrow keys, and close it with Escape. Use **Settings** to choose dark, light, or Windows appearance, or reopen the setup tools.
 
 Use Enter to send and Shift+Enter for a new line. The model and profile pickers are in the composer. Assistant replies support Markdown and code copying. A Thinking section appears when the model sends separate reasoning. When the output limit is reached or generation is interrupted, the app keeps the partial reply and offers a follow-up.
 
 Adjust context, maximum output, sampling and CPU threads in **Generation defaults**. Leave **Sampling seed** blank for random sampling. Context and thread changes take effect by reloading the runtime for the next request. The model's supported context can reduce the configured window.
+
+Choose **Auto** for automatic GPU placement with CPU fallback, **Hybrid CPU + GPU** to keep some layers on each processor, **Maximum GPU** to offload as much as fits safely, or **CPU Only** to disable accelerator use. **Advanced** adds CUDA or Vulkan selection, a manual layer limit, and a VRAM reserve. Chat reports the backend and layer placement observed by the running engine, along with free memory before loading. A warning identifies fallback when a requested GPU cannot load the model.
+
+The last model chosen in the composer is remembered across restarts. A bound profile can change the model for the chat. Opening a saved chat restores its model and profile where both remain available.
 
 Use **Configure** in the model library to keep model-specific generation defaults. An active profile can override temperature for a chat. The storage panel reports logical file sizes and snapshots of disk capacity and availability.
 
@@ -30,7 +34,7 @@ Open **Wikipedia research** in the composer and enter a separate query. Selectin
 
 ## Benchmarks, backups, and voice
 
-**Benchmarks** measures the selected model using a local fixed prompt and seed. Results include the runtime, device, and context used. The prompt and generation rates come from llama.cpp. The first-token time starts when the app sends the generation request.
+**Benchmarks** measures the selected model using a local fixed prompt and seed. Results include the runtime, device, and context used. Run CPU Only, Hybrid CPU + GPU, and Maximum GPU on the same model to compare layer placement, prompt and generation throughput, and time to first token. The prompt and generation rates come from llama.cpp. The first-token time starts when the app sends the generation request.
 
 In **Settings**, export selected chats, profiles, generation and appearance settings, and benchmark runs. Preview a restore before applying it. Restore makes copies of chats and profiles. Applying backed-up settings requires a separate selection in the preview. Model weights, paths and runtime logs remain outside the backup.
 

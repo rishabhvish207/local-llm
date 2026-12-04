@@ -1,6 +1,6 @@
 import { cpus } from 'node:os';
-import { generationDefaults } from '../shared/desktop';
-import type { GenerationSettings } from '../shared/desktop';
+import { executionModes, generationDefaults } from '../shared/desktop';
+import type { ExecutionSettings, GenerationSettings } from '../shared/desktop';
 
 export function validateGeneration(value: unknown, threadLimit = Math.min(64, Math.max(1, cpus().length))): GenerationSettings {
   if (!value || typeof value !== 'object') throw new Error('Provide generation settings.');
@@ -16,8 +16,20 @@ export function validateGeneration(value: unknown, threadLimit = Math.min(64, Ma
   return {
     context, maxTokens: number('maxTokens', 16, Math.min(8192, context - 128)), threads: number('threads', 1, threadLimit),
     temperature: number('temperature', 0, 2, false), topP: number('topP', 0.01, 1, false), topK: number('topK', 0, 200),
+    ...(fields.execution === undefined ? {} : { execution: validateExecution(fields.execution) }),
     ...(fields.seed === undefined ? {} : { seed: number('seed', 0, 4_294_967_294) }),
   };
+}
+
+export function validateExecution(value: unknown): ExecutionSettings {
+  if (!value || typeof value !== 'object') throw new Error('Invalid execution settings.');
+  const { mode, backend, layers, reserveMiB } = value as ExecutionSettings;
+  if (!executionModes.includes(mode) || !['auto', 'cuda', 'vulkan'].includes(backend) ||
+      !Number.isInteger(layers) || layers < 0 || layers > 512 ||
+      !Number.isInteger(reserveMiB) || reserveMiB < 256 || reserveMiB > 8192) {
+    throw new Error('Choose a supported execution mode, 0 to 512 layers and a 256 to 8192 MiB VRAM reserve.');
+  }
+  return { mode, backend, layers, reserveMiB };
 }
 
 export function generationSettings(raw?: string): GenerationSettings {

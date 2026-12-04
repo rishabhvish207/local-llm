@@ -7,6 +7,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { _electron } from 'playwright';
 
+async function chatAction(page, action) {
+  await page.locator('.sidebar-chat[data-selected="true"] .sidebar-menu-button').click();
+  await page.getByRole('menuitem', { name: action, exact: true }).click();
+}
+
 async function retryTransfer(page, success, start, tries = 3) {
   for (let attempt = 1; attempt <= tries; attempt++) {
     await start.click();
@@ -146,7 +151,10 @@ test('installed workspace tests inference, streams through the renderer, and pre
     assert.equal(setup.library.usage.externalBytes, 0);
     assert.equal(setup.runtime.phase, 'ready');
     await page.getByRole('button', { name: 'Profiles', exact: true }).click();
-    await page.getByRole('button', { name: 'Coder', exact: true }).click();
+    for (const name of ['Coder', 'Tutor', 'Researcher', 'Writer', 'Roleplay']) {
+      assert.equal(await page.getByRole('button', { name, exact: true }).count(), 0);
+    }
+    await page.getByRole('button', { name: 'Create profile', exact: true }).click();
     await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Friendly guide');
     await page.getByRole('textbox', { name: 'System instructions' }).fill('Use a friendly tone and keep greetings short.');
     await page.getByRole('spinbutton', { name: 'Temperature' }).fill('0.25');
@@ -247,11 +255,20 @@ test('installed workspace tests inference, streams through the renderer, and pre
     await page.getByRole('button', { name: 'Send' }).waitFor();
     assert.match(await page.getByRole('region', { name: 'Conversation' }).textContent(), /Local model/);
     assert.equal((await page.evaluate((id) => window.localLLM.chat(id), saved[0].id)).messages.length, 6);
-    await page.getByRole('button', { name: 'Rename' }).click();
+    assert.equal(await page.locator('.topbar').count(), 0);
+    await chatAction(page, 'Rename');
     await page.getByRole('textbox', { name: 'Chat title' }).fill('Greeting practice');
     await page.getByRole('button', { name: 'Save title' }).click();
-    await page.getByRole('button', { name: 'Pin', exact: true }).click();
-    await page.getByRole('button', { name: 'Unpin', exact: true }).waitFor();
+    await chatAction(page, 'Pin');
+    await page.getByRole('region', { name: 'Pinned', exact: true }).getByRole('button', { name: /Greeting practice/ }).first().waitFor();
+    await page.getByRole('button', { name: 'Actions for Greeting practice', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('menuitem', { name: 'Unpin', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu').waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Search chats', exact: true }).click();
+    await page.getByRole('searchbox', { name: 'Search by title or message' }).fill('Say hello');
+    await page.getByRole('dialog').getByRole('button', { name: 'Greeting practice', exact: true }).click();
     assert.equal((await page.evaluate(() => window.localLLM.chats('Say hello')))[0].title, 'Greeting practice');
     await page.getByRole('button', { name: 'Temporary chat' }).click();
     await page.getByRole('textbox', { name: 'Message' }).fill('Write a temporary greeting.');
@@ -270,7 +287,7 @@ test('installed workspace tests inference, streams through the renderer, and pre
     assert.ok(benchmark.metrics.generationTokensPerSecond > 0);
     console.log(`Packaged benchmark: ${benchmark.metrics.promptTokensPerSecond.toFixed(1)} prompt t/s, ${benchmark.metrics.generationTokensPerSecond.toFixed(1)} generation t/s.`);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await page.getByRole('button', { name: 'About LocalLLM', exact: true }).click();
+    await page.getByRole('button', { name: 'About', exact: true }).click();
     await page.getByText(/build 12900/).waitFor();
     await page.getByRole('button', { name: 'Chat', exact: true }).click();
     await page.evaluate((id) => window.localLLM.saveModelSettings(id, null), copy.id);
@@ -303,7 +320,7 @@ test('installed workspace tests inference, streams through the renderer, and pre
       try { db.prepare("UPDATE messages SET content=? WHERE conversationId=(SELECT id FROM conversations WHERE title='Greeting practice') AND ordinal=2").run(body); }
       finally { db.close(); }
     }, fixture);
-    await page.getByRole('button', { name: /Greeting practice/ }).click();
+    await page.locator('.sidebar-chat-title').filter({ hasText: 'Greeting practice' }).click();
     await page.getByRole('heading', { name: 'Rendered heading' }).waitFor();
     assert.equal(await page.getByRole('table').count(), 1);
     assert.equal(await page.locator('.hljs-keyword').textContent(), 'const');
@@ -313,15 +330,21 @@ test('installed workspace tests inference, streams through the renderer, and pre
     await assert.rejects(page.evaluate(() => window.localLLM.openLink('file:///C:/Windows/')), /valid HTTPS/);
     await page.getByRole('button', { name: 'Copy code', exact: true }).click();
     assert.match(await app.evaluate(({ clipboard }) => clipboard.readText()), /const test = 7;/);
-    await page.getByRole('button', { name: 'Hide history' }).click();
-    await page.getByRole('button', { name: 'Show history' }).click();
+    await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+    await page.getByRole('button', { name: 'Expand sidebar' }).click();
     if (process.env.LOCALLLM_SCREENSHOTS === '1') {
       const target = resolve('.cache/review-screenshots');
       await mkdir(target, { recursive: true });
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 700));
+      await page.emulateMedia({ reducedMotion: 'reduce' });
       await page.screenshot({ path: join(target, 'chat-dark.png') });
       await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
       await page.screenshot({ path: join(target, 'chat-light.png') });
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(700, 460));
+      const button = await page.getByRole('button', { name: 'Send', exact: true }).boundingBox();
+      assert.ok(button && button.y + button.height <= await page.evaluate(() => innerHeight));
+      await page.screenshot({ path: join(target, 'chat-compact.png') });
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 700));
     }
     const documentPath = join(diskParent, 'report.md');
     const sourceText = '# Example report\n\nProject identifier LANTERN-74.';
@@ -374,7 +397,7 @@ test('installed workspace tests inference, streams through the renderer, and pre
     for (const format of ['Markdown', 'JSON']) {
       const file = join(diskParent, `export.${format === 'Markdown' ? 'md' : 'json'}`);
       await app.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath }); }, file);
-      await page.getByRole('button', { name: `Export ${format}`, exact: true }).click();
+      await chatAction(page, 'Export ' + format);
       await page.getByText(`Conversation exported as ${format}.`, { exact: true }).waitFor();
       const exported = await readFile(file, 'utf8');
       assert.match(exported, /LANTERN-74/);
@@ -401,6 +424,12 @@ test('installed workspace tests inference, streams through the renderer, and pre
     const restoredChats = await page.evaluate(() => window.localLLM.chats(''));
     assert.ok(restoredChats.some(({ title }) => title.endsWith('(restored)')));
     assert.ok(restoredChats.some(({ id }) => id === original.id));
+    const restored = restoredChats.find(({ title }) => title.endsWith('(restored)'));
+    await page.getByRole('button', { name: 'Actions for ' + restored.title, exact: true }).click();
+    await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
+    await page.getByRole('menuitem', { name: 'Delete chat', exact: true }).click();
+    await page.waitForFunction(async (id) => !(await window.localLLM.chats('')).some((chat) => chat.id === id), restored.id);
+    assert.ok((await page.evaluate(() => window.localLLM.chats(''))).some(({ id }) => id === original.id));
     assert.equal((await page.evaluate(() => window.localLLM.setup())).models.length, 1);
     await page.getByRole('button', { name: 'Models' }).click();
     await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
@@ -619,7 +648,7 @@ test('packaged local vision pairs its projector, reads a real PNG, and restores 
   app = await launch();
   try {
     const page = await app.firstWindow();
-    await page.getByRole('button', { name: /What is the solid color in this image/ }).click();
+    await page.locator('.sidebar-chat-title').filter({ hasText: 'What is the solid color in this image' }).click();
     await page.getByRole('img', { name: 'paste-color.png' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Attach a PNG image' }).isEnabled(), true);
   } finally { await app.close(); }
@@ -673,9 +702,7 @@ test('packaged dictation keeps media gated, transcribes local PCM through the Wi
         ...constraints.audio, echoCancellation: false, noiseSuppression: false, autoGainControl: false,
       } });
     });
-    if (await page.getByRole('combobox', { name: 'Dictation language' }).count()) {
-      await page.getByRole('combobox', { name: 'Dictation language' }).selectOption({ label: 'en-US' });
-    }
+    assert.equal(await page.getByRole('combobox', { name: 'Dictation language' }).count(), 0);
     await page.getByRole('button', { name: 'Record local dictation' }).click();
     await page.getByText('Recording locally', { exact: true }).waitFor({ timeout: 7000 });
     await new Promise((resolve) => setTimeout(resolve, captureMs));
@@ -876,6 +903,12 @@ test('Hugging Face catalog shows real files and downloads the selected variant',
     await page.getByRole('textbox', { name: 'Search Hugging Face' }).fill('bartowski/SmolLM2-135M-Instruct-GGUF');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     const repo = page.getByRole('article').filter({ hasText: 'bartowski/SmolLM2-135M-Instruct-GGUF' });
+    await repo.getByRole('button', { name: 'View GGUF files' }).click();
+    const hide = repo.getByRole('button', { name: 'Hide GGUF files' });
+    await hide.waitFor();
+    assert.equal(await hide.getAttribute('aria-expanded'), 'true');
+    await hide.click();
+    assert.equal(await repo.locator('.catalog-files').count(), 0);
     await repo.getByRole('button', { name: 'View GGUF files' }).click();
     const variant = repo.locator('.model-row').filter({ hasText: 'SmolLM2-135M-Instruct-Q2_K.gguf' });
     await retryTransfer(page, 'SmolLM2-135M-Instruct-Q2_K installed and SHA-256 verified.', variant.getByRole('button', { name: 'Download', exact: true }));

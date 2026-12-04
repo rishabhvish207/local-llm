@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Aperture, ArrowLeft, Cpu, Database, Folder, Gauge, Globe, HardDrive, ImagePlus, MessageSquare, Mic, PanelLeft, Paperclip, Send, Settings2, ShieldCheck, Square, UserRound, X } from 'lucide-react';
+import { ChevronDown, Cpu, Database, Globe, HardDrive, ImagePlus, Mic, Paperclip, Send, ShieldCheck, Square, X } from 'lucide-react';
 import { starterModel } from '../shared/desktop';
-import type { CatalogFiles, CatalogSearch, ChatMessage, ConversationSummary, DesktopApi, DesktopRecognizer, DesktopStatus, DiskSpace, DownloadProgress, GenerationMetrics, ImageAttachment, Profile, ProfileInput, SetupStatus, TextAttachment, Theme } from '../shared/desktop';
+import { selectModel } from '../shared/model-selection';
+import type { CatalogFiles, CatalogSearch, ChatMessage, ConversationSummary, DesktopApi, DesktopStatus, DiskSpace, DownloadProgress, GenerationMetrics, ImageAttachment, Profile, ProfileInput, SetupStatus, TextAttachment, Theme, RuntimeExecution } from '../shared/desktop';
 import { ChatBubble } from './features/chat/message';
+import { RuntimePlacement } from './features/settings/runtime-placement';
 import { GenerationPanel } from './features/settings/generation';
 import { StorageOverview, capacity } from './features/models/storage';
 import { Benchmarks } from './features/benchmarks/panel';
@@ -12,7 +14,8 @@ import { Backups } from './features/settings/backups';
 import { useVoicePlayback, VoicePanel } from './features/settings/voice';
 import { useDictation } from './features/chat/dictation';
 import { ResearchPanel } from './features/chat/research';
-import { application } from '../shared/branding';
+import { RenameChat, WorkspaceSidebar } from './features/workspace/sidebar';
+import type { ConversationAction, View } from './features/workspace/sidebar';
 import './styles.css';
 
 declare global {
@@ -22,7 +25,6 @@ declare global {
 const memory = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 const fileSize = (bytes: number) => bytes >= 1024 ** 3 ? memory(bytes) : `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
 const downloadLabel = 'Downloading model';
-type View = 'setup' | 'models' | 'profiles' | 'settings' | 'chat' | 'benchmarks' | 'about';
 
 function App() {
   const voice = useVoicePlayback();
@@ -34,16 +36,16 @@ function App() {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState('');
   const [candidate, setCandidate] = useState<DiskSpace>();
-  const [selected, setSelected] = useState('');
+  const [manualModel, setManualModel] = useState('');
+  const [chatModel, setChatModel] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [stream, setStream] = useState<{ answer: string; reasoning: string; stage?: string; metrics?: GenerationMetrics }>();
+  const [stream, setStream] = useState<{ answer: string; reasoning: string; stage?: string; metrics?: GenerationMetrics; execution?: RuntimeExecution }>();
   const activeStream = useRef<{ id: string; answer: string; reasoning: string }>(null);
   const [collapsed, setCollapsed] = useState(false);
   const chatScroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [draft, setDraft] = useState('');
   const dictation = useDictation((text) => setDraft((current) => `${current}${current && !/\s$/.test(current) ? ' ' : ''}${text}`.slice(0, 16000)));
-  const [recognizers, setRecognizers] = useState<DesktopRecognizer[]>([]);
   const [recognizerId, setRecognizerId] = useState('');
   const [pendingFiles, setPendingFiles] = useState<TextAttachment[]>([]);
   const [showResearch, setShowResearch] = useState(false);
@@ -54,26 +56,29 @@ function App() {
   const [history, setHistory] = useState<ConversationSummary[]>([]);
   const [savedChat, setSavedChat] = useState<ConversationSummary>();
   const [temporary, setTemporary] = useState(false);
-  const [historyQuery, setHistoryQuery] = useState('');
-  const [rename, setRename] = useState<string>();
+  const [rename, setRename] = useState<ConversationSummary>();
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [profileId, setProfileId] = useState('');
   const [configuration, setConfiguration] = useState<string>();
-  const modelId = setup?.models.some((model) => model.id === selected && model.available) ? selected
-    : (setup?.verifiedModel ?? setup?.models.find((model) => model.available)?.id ?? '');
+  const activeProfile = profiles.find(({ id }) => id === profileId);
+  const selection = selectModel(setup?.models ?? [], { chat: chatModel, profile: activeProfile?.modelId,
+    manual: manualModel, verified: setup?.verifiedModel });
+  const modelId = selection.id;
   const canUseVision = setup?.models.find((model) => model.id === modelId)?.vision?.available === true;
 
   useEffect(() => {
     void window.localLLM.voiceOptions().then(({ voices }) => setCanSpeak(voices.length > 0), () => undefined);
     void window.localLLM.recognizers().then((options) => {
-      setRecognizers(options);
-      const local = options.find(({ culture }) => culture === navigator.language) ?? options[0];
+      const locales = navigator.languages.map((locale) => locale.toLowerCase());
+      const local = options.find(({ culture }) => locales.includes(culture.toLowerCase())) ??
+        options.find(({ culture }) => locales.some((locale) => locale.split('-')[0] === culture.toLowerCase().split('-')[0])) ?? options[0];
       if (local) setRecognizerId(local.id);
     }, () => undefined);
     void Promise.all([window.localLLM.status(), window.localLLM.setup(), window.localLLM.chats(''), window.localLLM.profiles()]).then(([system, initial, chats, savedProfiles]) => {
       setStatus(system);
       if (system.recoveredWorkspace) setNotice('The workspace restarted after an interruption. Open your saved chat to review the last reply.');
       setSetup(initial);
+      setManualModel(initial.preferredModel ?? '');
       setHistory(chats);
       setProfiles(savedProfiles);
       setView(initial.completed ? 'chat' : 'setup');
@@ -85,6 +90,7 @@ function App() {
       const { answer, reasoning } = active;
       setStream((previous) => ({ ...previous, answer, reasoning,
         ...(update.type === 'status' ? { stage: update.stage } : {}), ...(update.type === 'metrics' ? { metrics: update.metrics } : {}),
+        ...(update.type === 'execution' ? { execution: update.execution } : {}),
       }));
     });
     const offDownload = window.localLLM.onDownloadProgress(setProgress);
@@ -117,14 +123,17 @@ function App() {
   }
 
   async function refresh() { setSetup(await window.localLLM.setup()); }
-  async function refreshHistory(query = historyQuery) { setHistory(await window.localLLM.chats(query)); }
+  async function refreshHistory() { setHistory(await window.localLLM.chats('')); }
   async function refreshProfiles() { setProfiles(await window.localLLM.profiles()); }
 
   function newChat(isTemporary: boolean) {
     setShowResearch(false);
     if (dictation.phase !== 'idle') dictation.cancel();
     setSavedChat(undefined);
+    setChatModel('');
+    setProfileId('');
     setTemporary(isTemporary);
+    setView('chat');
     setMessages([]);
     setStream(undefined);
     follow.current = true;
@@ -142,7 +151,8 @@ function App() {
     const { messages, ...chat } = await window.localLLM.chat(id);
     setMessages(messages);
     setSavedChat(chat);
-    setSelected(chat.modelId ?? '');
+    setChatModel(chat.modelId ?? '');
+    setView('chat');
     setProfileId(chat.profileId ?? '');
     setTemporary(false);
     setDraft('');
@@ -151,6 +161,20 @@ function App() {
     setEditing(undefined);
     setRename(undefined);
   }); }
+
+  function rememberModel(id: string) {
+    return run('Selecting model', async () => {
+      await window.localLLM.rememberModel(id);
+      setManualModel(id);
+      setChatModel(id);
+    });
+  }
+
+  function chooseProfile(id: string) {
+    const model = profiles.find((profile) => profile.id === id)?.modelId;
+    if (model) setChatModel('');
+    setProfileId(id);
+  }
 
   function navigate(destination: View) {
     setShowResearch(false);
@@ -204,7 +228,6 @@ function App() {
     setStream({ answer: '', reasoning: '' });
     try {
       const input: ChatMessage[] = temporary ? context.slice(-39).filter((message) => message.content.trim()) : [{ role: 'user', content: prompt }];
-      const activeProfile = profiles.find(({ id }) => id === profileId);
       const picked = branch && !selectedFiles.length ? undefined : files.map((file) => file.id);
       const imageId = branch && !selectedImage ? undefined : pictures[0]?.id ?? null;
       const result = await window.localLLM.generate(modelId, input, temporary ? null : branch ? 'new' : savedChat?.id ?? 'new', activeProfile?.id ?? null, operation.id, picked, branch, imageId);
@@ -242,7 +265,7 @@ function App() {
 
   function importModel(source: 'copy' | 'reference') { return run('Importing model', async () => {
     const model = await window.localLLM.importModel(source);
-    if (model) { setSelected(model.id); await refresh(); }
+    if (model) { if (!modelId) setChatModel(model.id); await refresh(); }
   }); }
 
   function finish(model?: string) { return run(model ? 'Testing local inference' : 'Saving setup', async () => {
@@ -252,7 +275,7 @@ function App() {
   function downloadStarter() { return run(downloadLabel, async () => {
     setProgress(undefined);
     const model = await window.localLLM.downloadStarter();
-    setSelected(model.id);
+    if (!modelId) setChatModel(model.id);
     await refresh();
     setNotice('Starter model installed and SHA-256 verified.');
   }); }
@@ -261,30 +284,50 @@ function App() {
     setProgress(undefined);
     const model = await window.localLLM.downloadCatalog(token);
     if (!model) return;
-    setSelected(model.id);
+    if (!modelId) setChatModel(model.id);
     await refresh();
     setNotice(`${model.name} installed and SHA-256 verified.`);
   }); }
 
-  return <div className={view === 'chat' ? 'shell workspace-shell' : 'shell'}>
+  function conversationAction(chat: ConversationSummary, action: ConversationAction) {
+    if (action === 'rename') { setRename(chat); return; }
+    if (action === 'pin') {
+      void run('Updating chat pin', async () => {
+        await window.localLLM.pinChat(chat.id, !chat.pinned);
+        setSavedChat((current) => current?.id === chat.id ? { ...current, pinned: !chat.pinned } : current);
+        await refreshHistory();
+      });
+      return;
+    }
+    if (action === 'delete') {
+      void run('Deleting chat', async () => {
+        if (await window.localLLM.removeChat(chat.id)) {
+          if (savedChat?.id === chat.id) newChat(false);
+          await refreshHistory();
+        }
+      });
+      return;
+    }
+    void run('Exporting chat', async () => {
+      if (await window.localLLM.exportChat(chat.id, action)) setNotice('Conversation exported as ' + (action === 'markdown' ? 'Markdown.' : 'JSON.'));
+    });
+  }
+
+  return <div className={`desktop-layout${collapsed ? ' is-collapsed' : ''}${view === 'chat' ? ' workspace-shell' : ''}`}>
     {voice.player}
-    <header className="topbar">
-      <div className="brand"><span className="brand-icon"><Aperture size={19} aria-hidden /></span>{application.name}</div>
-      <nav aria-label="Workspace">
-        {setup?.completed && <>
-          <button className="quiet" disabled={!!busy} aria-current={view === 'chat' ? 'page' : undefined} onClick={() => navigate('chat')}><MessageSquare size={16} aria-hidden /> Chat</button>
-          <button className="quiet" disabled={!!busy} aria-current={view === 'models' ? 'page' : undefined} onClick={() => navigate('models')}><Folder size={16} aria-hidden /> Models</button>
-          <button className="quiet" disabled={!!busy} aria-current={view === 'profiles' ? 'page' : undefined} onClick={() => navigate('profiles')}><UserRound size={16} aria-hidden /> Profiles</button>
-          <button className="quiet" disabled={!!busy} aria-current={view === 'benchmarks' ? 'page' : undefined} onClick={() => navigate('benchmarks')}><Gauge size={16} aria-hidden /> Benchmarks</button>
-        </>}
-        <button className="quiet" disabled={!!busy} onClick={() => navigate(view === 'settings' ? setup?.completed ? 'chat' : 'setup' : 'settings')}>
-          {view === 'settings' ? <><ArrowLeft size={16} aria-hidden /> Back</> : <><Settings2 size={16} aria-hidden /> Settings</>}
-        </button>
-      </nav>
-    </header>
+    <WorkspaceSidebar view={view} ready={!!setup?.completed} collapsed={collapsed} locked={!!busy || !!stream} temporary={temporary}
+      history={history} active={savedChat?.id} toggle={() => setCollapsed((value) => !value)} navigate={navigate}
+      newChat={newChat} openChat={(id) => void openChat(id)} act={conversationAction} />
+    {rename && <RenameChat chat={rename} close={() => setRename(undefined)} save={async (title) => {
+      await window.localLLM.renameChat(rename.id, title);
+      setSavedChat((current) => current?.id === rename.id ? { ...current, title } : current);
+      await refreshHistory();
+    }} />}
+    <div className="workspace-main">
     <main className={view === 'chat' ? 'content chat-view' : 'content'}>
       {voice.error && <p className="notice" role="alert">{voice.error}</p>}
       {error && <p role="alert" className="notice">{error}</p>}
+      {selection.unavailable && view === 'chat' && <p role="status" className="notice">{selection.unavailable} is unavailable. {modelId ? 'Using ' + setup?.models.find(({ id }) => id === modelId)?.name + '.' : 'Choose an available model.'}</p>}
       {notice && <p role="status" className="notice success">{notice}</p>}
       {busy && <div className="operation" role="status">{busy}…{busy === 'Testing local inference' && <button className="secondary" onClick={() => void window.localLLM.cancel()}>Stop test</button>}
         {busy === 'Moving model library' && <button className="secondary" onClick={() => void window.localLLM.cancelRelocation()}>Stop move</button>}</div>}
@@ -311,7 +354,7 @@ function App() {
           <section className="panel" aria-labelledby="models-title">
             <h2 id="models-title">Local model</h2>
             <p className="muted">{setup.runtime.available ? (modelId ? 'The bundled CPU runtime is ready to test.' : 'Runtime ready · model needed') : 'The CPU runtime is missing. Reinstall LocalLLM to repair it.'}</p>
-            {setup.models.some((model) => model.available) && <ModelSelect setup={setup} id={modelId} change={setSelected} disabled={!!busy} />}
+            {setup.models.some((model) => model.available) && <ModelSelect setup={setup} id={modelId} change={(id) => void rememberModel(id)} disabled={!!busy} />}
             <div className="actions">
               <button className="secondary" disabled={!!busy || !setup.library?.space} onClick={() => void importModel('copy')}>Copy GGUF into library</button>
               <button className="secondary" disabled={!!busy || !setup.library?.space} onClick={() => void importModel('reference')}>Reference original GGUF</button>
@@ -344,11 +387,11 @@ function App() {
           await Promise.all([refreshHistory(), refreshProfiles(), window.localLLM.status().then(setStatus)]);
         }} />
         <section className="panel"><h2>Workspace</h2><p className="muted">Check the runtime, model storage and installed component versions.</p>
-          <div className="actions"><button className="secondary" onClick={() => navigate('setup')}>Open setup</button><button className="secondary" onClick={() => navigate('about')}>About {application.name}</button></div></section>
+          <div className="actions"><button className="secondary" onClick={() => navigate('setup')}>Open setup</button></div></section>
       </> : view === 'about' ? <About status={status} /> : view === 'benchmarks' && setup ?
         <Benchmarks models={setup.models} selected={modelId} disabled={!!busy || !!stream} run={run} />
       : view === 'models' && setup ? <>
-        <div className="intro"><h1>Model library</h1><p>Import GGUF files for local CPU inference.</p></div>
+        <div className="intro"><h1>Model library</h1><p>Import and manage GGUF files for local inference.</p></div>
         <section className="panel"><h2>Storage</h2><StorageOverview library={setup.library} />
           {setup.library?.issue && <p className="notice">{setup.library.issue}</p>}
           {setup.relocation && <p className="notice">Pending model library move to {setup.relocation.destination}. Reconnect both locations to resume.</p>}
@@ -368,7 +411,7 @@ function App() {
               {model.vision && <p className="muted">{model.vision.available ? 'Vision verified · external GGUF projector' : 'Paired projector unavailable'}</p>}
               {model.origin && <p className="path">Source: {model.origin}</p>}</div>
             <div className="chat-actions model-actions">
-              {model.available && <><button type="button" className="secondary" disabled={!!stream || !!busy} aria-label={`Chat with ${model.name}`} onClick={() => { newChat(false); setSelected(model.id); navigate('chat'); }}>Chat</button>
+              {model.available && <><button type="button" className="secondary" disabled={!!stream || !!busy} aria-label={`Chat with ${model.name}`} onClick={() => { newChat(false); navigate('chat'); void rememberModel(model.id); }}>Chat</button>
                 <button type="button" className="secondary" aria-label={`Configure ${model.name}`} disabled={!!busy} onClick={() => setConfiguration(configuration === model.id ? undefined : model.id)}>Configure</button>
                 <button type="button" className="quiet" aria-label={`Pair projector for ${model.name}`} disabled={!!busy || !!stream} onClick={() => void run('Verifying vision projector', async () => {
                   if (await window.localLLM.pairProjector(model.id)) { await refresh(); setNotice('Vision projector verified.'); }
@@ -393,52 +436,8 @@ function App() {
           <StarterDownload disabled={!!busy || !setup.library?.space} onDownload={downloadStarter} /></section>}
         <ModelCatalog run={run} disabled={!!busy} install={downloadCatalog} canInstall={!!setup.library?.space} memoryBytes={status?.memoryBytes} />
       </> : view === 'profiles' && setup ? <Profiles profiles={profiles} setup={setup} busy={!!busy} refresh={refreshProfiles} run={run} /> : view === 'chat' && setup ? <>
-        <div className={`chat-layout${collapsed ? ' collapsed' : ''}`}>
-          <aside className="history" aria-label="Chat history" hidden={collapsed}>
-            <h2>Chat history</h2>
-            <div className="actions"><button className="secondary" disabled={!!busy || !!stream} onClick={() => newChat(false)}>New chat</button>
-              <button className="quiet" disabled={!!busy || !!stream} onClick={() => newChat(true)}>Temporary chat</button></div>
-            <form className="history-search" onSubmit={(event) => { event.preventDefault(); void run('Searching chats', () => refreshHistory()); }}>
-              <label className="sr-only" htmlFor="history-query">Search chats</label>
-              <input id="history-query" type="search" placeholder="Search chats" maxLength={100} value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} />
-              <button className="secondary" disabled={!!busy}>Search</button>
-            </form>
-            <ul>{history.map((conversation) => <li key={conversation.id}>
-              <button className="history-item" disabled={!!busy || !!stream} aria-current={savedChat?.id === conversation.id ? 'true' : undefined} onClick={() => void openChat(conversation.id)}>
-                {conversation.pinned && <span className="muted">Pinned · </span>}{conversation.title}</button>
-            </li>)}</ul>
-            {!history.length && <p className="muted">{historyQuery ? 'No matching chats.' : 'Saved chats appear here.'}</p>}
-          </aside>
-          <div className="chat-column">
-        <div className="chat-title"><button className="icon-button" type="button" title={collapsed ? 'Show history' : 'Hide history'} aria-label={collapsed ? 'Show history' : 'Hide history'} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><PanelLeft size={18} aria-hidden /></button>
-          <div><h1>Local chat</h1><p>{temporary ? 'Temporary chat' : savedChat?.title ?? 'New conversation'}</p></div></div>
-        {savedChat && <section className="panel">
-          {rename !== undefined ? <form className="history-search" onSubmit={(event) => {
-            event.preventDefault();
-            void run('Renaming chat', async () => {
-              await window.localLLM.renameChat(savedChat.id, rename);
-              setSavedChat({ ...savedChat, title: rename.trim() }); setRename(undefined); await refreshHistory();
-            });
-          }}><label className="sr-only" htmlFor="chat-title">Chat title</label>
-            <input id="chat-title" value={rename} maxLength={100} onChange={(event) => setRename(event.target.value)} />
-            <button className="secondary" disabled={!!busy || !rename.trim()}>Save title</button>
-            <button type="button" className="quiet" onClick={() => setRename(undefined)}>Cancel</button></form>
-            : <div className="chat-actions"><button className="secondary" disabled={!!busy} onClick={() => setRename(savedChat.title)}>Rename</button>
-              <button className="secondary" disabled={!!busy} onClick={() => void run('Updating chat pin', async () => {
-                await window.localLLM.pinChat(savedChat.id, !savedChat.pinned);
-                setSavedChat({ ...savedChat, pinned: !savedChat.pinned }); await refreshHistory();
-              })}>{savedChat.pinned ? 'Unpin' : 'Pin'}</button>
-              <button className="quiet" disabled={!!busy || !!stream} onClick={() => void run('Exporting chat', async () => {
-                if (await window.localLLM.exportChat(savedChat.id, 'markdown')) setNotice('Conversation exported as Markdown.');
-              })}>Export Markdown</button>
-              <button className="quiet" disabled={!!busy || !!stream} onClick={() => void run('Exporting chat', async () => {
-                if (await window.localLLM.exportChat(savedChat.id, 'json')) setNotice('Conversation exported as JSON.');
-              })}>Export JSON</button>
-              <button className="quiet" disabled={!!busy} onClick={() => void run('Deleting chat', async () => {
-                if (await window.localLLM.removeChat(savedChat.id)) { newChat(false); await refreshHistory(); }
-              })}>Delete chat</button>
-            </div>}
-        </section>}
+        <div className="chat-column">
+          <div className="chat-title"><div><h1>Local chat</h1><p>{temporary ? 'Temporary chat' : savedChat?.title ?? 'New conversation'}</p></div></div>
         {modelId ? <>
           <div className="conversation-scroll" ref={chatScroll} onScroll={(event) => {
             const target = event.currentTarget;
@@ -490,12 +489,8 @@ function App() {
                 disabled={!!busy || !!stream || !canUseVision} onClick={() => void addPicture()}><ImagePlus size={16} aria-hidden /></button>
               {recognizerId && dictation.phase === 'idle' && <button type="button" className="icon-button" title="Record local dictation" aria-label="Record local dictation"
                 disabled={!!busy || !!stream || voice.phase !== 'idle'} onClick={() => void dictation.start(recognizerId)}><Mic size={16} aria-hidden /></button>}
-              <ModelSelect setup={setup} id={modelId} change={setSelected} disabled={!!busy || !!stream} />
-            <label className="model-select">AI profile<select value={profiles.some(({ id }) => id === profileId) ? profileId : ''} disabled={!!busy || !!stream} onChange={(event) => {
-              const profile = profiles.find(({ id }) => id === event.target.value);
-              setProfileId(profile?.id ?? '');
-              if (profile?.modelId && setup.models.some((model) => model.id === profile.modelId && model.available)) setSelected(profile.modelId);
-            }}><option value="">No profile</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
+              <ModelSelect setup={setup} id={modelId} change={(id) => void rememberModel(id)} disabled={!!busy || !!stream} />
+            <label className="model-select">AI profile<select value={profiles.some(({ id }) => id === profileId) ? profileId : ''} disabled={!!busy || !!stream} onChange={(event) => chooseProfile(event.target.value)}><option value="">No profile</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
             {stream ? <button className="secondary composer-send" type="button" onClick={() => void window.localLLM.cancel(activeStream.current?.id)}><Square size={16} aria-hidden /> Stop</button>
               : <button className="primary composer-send" type="submit" disabled={!!busy || !draft.trim() || dictation.phase !== 'idle' || (!!picture && !canUseVision)}><Send size={16} aria-hidden /> Send</button>}</div>
             {dictation.phase !== 'idle' && <div className="composer-status actions">
@@ -503,47 +498,38 @@ function App() {
               {dictation.phase === 'recording' && <button type="button" className="secondary" onClick={dictation.finish}>Transcribe recording</button>}
               <button type="button" className="quiet" onClick={dictation.cancel}>Discard recording</button>
             </div>}
-            {recognizers.length > 1 && dictation.phase === 'idle' && <label className="dictation-language">Dictation language<select value={recognizerId}
-              onChange={(event) => setRecognizerId(event.target.value)}>{recognizers.map(({ id, culture }) => <option key={id} value={id}>{culture}</option>)}</select></label>}
             {dictation.error && <p className="notice composer-status" role="alert">{dictation.error}</p>}
-          </form>{voice.phase !== 'idle' && <div className="composer-status actions"><span role="status">{voice.phase === 'playing' ? 'Reading aloud' : 'Preparing audio'}</span>
+          </form>{(stream?.execution || messages.at(-1)?.generation?.execution) && <RuntimePlacement execution={(stream?.execution ?? messages.at(-1)?.generation?.execution)!} />}{voice.phase !== 'idle' && <div className="composer-status actions"><span role="status">{voice.phase === 'playing' ? 'Reading aloud' : 'Preparing audio'}</span>
             <button className="secondary" type="button" onClick={voice.stop}>Stop voice</button></div>}{stream && <p className="composer-status" role="status">
             {stream.stage === 'budgeting' ? 'Checking context' : stream.stage === 'generating' ? 'Generating' : 'Preparing model'}
             {stream.metrics?.inputTokens !== undefined && ` · ${stream.metrics.inputTokens.toLocaleString()} / ${stream.metrics.context?.toLocaleString()} context tokens`}
           </p>}</div>
         </> : <section className="panel"><h2>Model needed</h2><p className="muted">Import a local GGUF to use chat.</p><div className="actions"><button className="primary" onClick={() => navigate('models')}>Open model library</button></div></section>}
-          </div>
         </div>
       </> : null}
     </main>
-    <footer className="footer">{application.name}{status && ` ${status.version}`}</footer>
+    </div>
   </div>;
 }
 
 const blankProfile: ProfileInput = { name: '', instructions: '', modelId: null, temperature: null };
-const templates = [
-  { name: 'Coder', instructions: 'Help with software engineering. Explain the relevant tradeoffs and prefer clear, testable code.' },
-  { name: 'Tutor', instructions: 'Teach through examples and questions. Explain concepts in steps at the learner’s current level.' },
-  { name: 'Researcher', instructions: 'Distinguish evidence from inference. Use sources provided in the conversation and state uncertainty directly.' },
-  { name: 'Writer', instructions: 'Edit for clarity and preserve the author’s voice. Match the style to the intended audience.' },
-  { name: 'Roleplay', instructions: 'Follow the user’s fictional setting and character details. Maintain continuity within the story.' },
-];
-
 function Profiles({ profiles, setup, busy, refresh, run }: {
   profiles: Profile[]; setup: SetupStatus; busy: boolean; refresh: () => Promise<void>;
   run: (label: string, action: () => Promise<void>) => Promise<void>;
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
   const [values, setValues] = useState<ProfileInput>(blankProfile);
-  const edit = (profile?: Profile) => { setEditingId(profile?.id ?? null); setValues(profile ?? blankProfile); };
+  const edit = (profile?: Profile) => { setEditingId(profile?.id ?? null); setValues(profile ?? blankProfile); setFormOpen(true); };
   return <>
     <div className="intro"><h1>AI profiles</h1><p>Save instructions and generation defaults you can apply to a chat.</p></div>
     <section className="panel"><h2>Saved profiles</h2>
-      <div className="actions"><button className="secondary" disabled={busy} onClick={() => void run('Importing profile', async () => {
+      <div className="actions"><button className="primary" disabled={busy} onClick={() => edit()}>Create profile</button>
+        <button className="secondary" disabled={busy} onClick={() => void run('Importing profile', async () => {
         const profile = await window.localLLM.importProfile();
         if (profile) { edit(profile); await refresh(); }
       })}>Import profile</button></div>
-      {!profiles.length && <p className="muted">Start with a template or create a profile below.</p>}
+      {!profiles.length && <p className="muted">No saved profiles. Create a profile to reuse your own instructions and model preferences.</p>}
       {profiles.map((profile) => <article className="model-row" key={profile.id}><div><h3>{profile.name}</h3><p className="muted">{profile.instructions.slice(0, 100)}</p></div>
         <div className="chat-actions"><button className="secondary" disabled={busy} aria-label={`Edit ${profile.name}`} onClick={() => edit(profile)}>Edit</button>
           <button className="secondary" disabled={busy} aria-label={`Duplicate ${profile.name}`} onClick={() => void run('Duplicating profile', async () => {
@@ -557,10 +543,7 @@ function Profiles({ profiles, setup, busy, refresh, run }: {
           })}>Delete</button></div>
       </article>)}
     </section>
-    <section className="panel"><h2>{editingId ? 'Edit profile' : 'Create profile'}</h2>
-      <div className="actions">{templates.map((template) => <button className="secondary" key={template.name} disabled={busy} onClick={() => {
-        setEditingId(null); setValues({ ...blankProfile, ...template });
-      }}>{template.name}</button>)}</div>
+    {formOpen && <section className="panel"><h2>{editingId ? 'Edit profile' : 'New profile'}</h2>
       <form className="profile-form" onSubmit={(event) => {
         event.preventDefault();
         void run('Saving profile', async () => { edit(await window.localLLM.saveProfile(editingId, values)); await refresh(); });
@@ -572,9 +555,9 @@ function Profiles({ profiles, setup, busy, refresh, run }: {
         <label>Temperature<input type="number" min="0" max="2" step="0.05" placeholder="Runtime default" value={values.temperature ?? ''}
           onChange={(event) => setValues({ ...values, temperature: event.target.value ? event.target.valueAsNumber : null })} /></label>
         <div className="actions"><button className="primary" disabled={busy || !values.name.trim()}>Save profile</button>
-          {editingId && <button className="secondary" type="button" disabled={busy} onClick={() => edit()}>New profile</button>}</div>
+          <button className="quiet" type="button" disabled={busy} onClick={() => setFormOpen(false)}>Close editor</button></div>
       </form>
-    </section>
+    </section>}
   </>;
 }
 
@@ -603,9 +586,13 @@ function ModelCatalog({ run, disabled, install, canInstall, memoryBytes }: {
     {search?.models.map((model) => <article key={model.repo} className="catalog-entry">
       <h3>{model.repo}</h3><p className="muted">{model.author} · {model.license ?? 'License unavailable'}</p>
       <div className="actions">
-        <button className="secondary" disabled={disabled} onClick={() => void run('Checking model variants', async () => {
-          setSelection({ repo: model.repo, listing: await window.localLLM.catalogFiles(model.repo) });
-        })}>View GGUF files</button>
+        <button className="secondary" disabled={disabled} aria-expanded={selection?.repo === model.repo} onClick={() => {
+          const wasOpen = selection?.repo === model.repo;
+          setSelection(undefined);
+          if (!wasOpen) void run('Checking model variants', async () => {
+            setSelection({ repo: model.repo, listing: await window.localLLM.catalogFiles(model.repo) });
+          });
+        }}><ChevronDown size={15} className="variant-chevron" aria-hidden />{selection?.repo === model.repo ? 'Hide GGUF files' : 'View GGUF files'}</button>
         <button className="quiet" disabled={disabled} onClick={() => void run('Opening model card', () => window.localLLM.openModelCard(model.repo))}>Open model card</button>
       </div>
       {selection?.repo === model.repo && <div className="catalog-files">

@@ -17,6 +17,7 @@ export const channels = {
   openLink: 'workspace:open-link',
   copyText: 'workspace:copy-text',
   modelSettings: 'workspace:model-settings',
+  rememberModel: 'workspace:remember-model',
   saveModelSettings: 'workspace:save-model-settings',
   revealModel: 'workspace:reveal-model',
   benchmark: 'workspace:benchmark',
@@ -82,7 +83,8 @@ export interface DownloadProgress {
 export interface RuntimeStatus {
   available: boolean;
   phase: 'idle' | 'loading' | 'ready';
-  backend: 'CPU';
+  backend: RuntimeBackend;
+  execution?: RuntimeExecution;
 }
 
 export interface ChatMessage {
@@ -117,6 +119,25 @@ export interface VoiceInfo { name: string; culture: string }
 export interface VoiceSettings { voice: string | null; rate: number }
 export interface DesktopRecognizer { id: string; name: string; culture: string }
 
+export const executionModes = ['auto', 'hybrid', 'maximum', 'cpu', 'advanced'] as const;
+export type ExecutionMode = typeof executionModes[number];
+export type RuntimeBackend = 'CPU' | 'CUDA' | 'Vulkan';
+export interface ExecutionSettings { mode: ExecutionMode; backend: 'auto' | 'cuda' | 'vulkan'; layers: number; reserveMiB: number }
+export const executionDefaults: ExecutionSettings = { mode: 'auto', backend: 'auto', layers: 8, reserveMiB: 768 };
+export interface RuntimeExecution {
+  mode: ExecutionMode;
+  backend: RuntimeBackend;
+  device?: string;
+  gpuLayers?: number;
+  cpuLayers?: number;
+  requestedLayers: number;
+  deviceTotalMiB?: number;
+  deviceFreeMiB?: number;
+  hostFreeMiB: number;
+  gpuBufferMiB?: number;
+  fallback?: string;
+}
+
 export interface GenerationSettings {
   context: number;
   maxTokens: number;
@@ -125,6 +146,7 @@ export interface GenerationSettings {
   topP: number;
   topK: number;
   seed?: number;
+  execution?: ExecutionSettings;
 }
 
 export const generationDefaults: GenerationSettings = {
@@ -146,12 +168,14 @@ export interface GenerationCompletion {
   reason: 'finished' | 'length' | 'stopped' | 'failed' | 'timeout' | 'interrupted';
   detail?: string;
   metrics?: GenerationMetrics;
+  execution?: RuntimeExecution;
 }
 
 export type GenerationUpdate =
   | { type: 'answer' | 'reasoning'; text: string }
   | { type: 'status'; stage: 'loading' | 'budgeting' | 'generating' }
-  | { type: 'metrics'; metrics: GenerationMetrics };
+  | { type: 'metrics'; metrics: GenerationMetrics }
+  | { type: 'execution'; execution: RuntimeExecution };
 export type GenerationEvent = GenerationUpdate & { operationId: string };
 
 export interface InferenceResult { answer: string; reasoning: string; completion: GenerationCompletion }
@@ -205,9 +229,10 @@ export interface BenchmarkRun {
   threads: number;
   reason: GenerationCompletion['reason'];
   metrics: GenerationMetrics;
+  execution?: RuntimeExecution;
 }
 
-export interface GgufMetadata { architecture?: string; quantization?: string; contextLength?: number }
+export interface GgufMetadata { architecture?: string; quantization?: string; contextLength?: number; blockCount?: number; embeddingLength?: number; heads?: number; kvHeads?: number }
 
 export interface ModelInfo {
   id: string;
@@ -250,6 +275,7 @@ export interface SetupStatus {
   runtime: RuntimeStatus;
   completed: boolean;
   verifiedModel?: string;
+  preferredModel?: string;
   relocation?: { destination: string; cleanup: boolean };
 }
 
@@ -272,6 +298,7 @@ export interface DesktopApi {
   status(): Promise<DesktopStatus>;
   setTheme(theme: Theme): Promise<void>;
   setup(): Promise<SetupStatus>;
+  rememberModel(id: string): Promise<void>;
   pickLibrary(): Promise<DiskSpace | undefined>;
   confirmLibrary(): Promise<void>;
   importModel(source: ModelInfo['source']): Promise<ModelInfo | undefined>;
@@ -285,7 +312,7 @@ export interface DesktopApi {
   modelSettings(id: string): Promise<GenerationSettings | null>;
   saveModelSettings(id: string, settings: GenerationSettings | null): Promise<GenerationSettings | null>;
   revealModel(id: string): Promise<void>;
-  benchmark(id: string): Promise<BenchmarkRun>;
+  benchmark(id: string, mode?: 'cpu' | 'hybrid' | 'maximum'): Promise<BenchmarkRun>;
   benchmarkHistory(): Promise<BenchmarkRun[]>;
   runtimeVersion(): Promise<string | null>;
   pickAttachments(): Promise<TextAttachment[]>;

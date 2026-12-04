@@ -124,7 +124,7 @@ function checkedBenchmark(input: unknown): Row {
   const row = record(input);
   const result = text(row.result, 8192);
   const fields = record(JSON.parse(result));
-  if (fields.backend !== 'CPU' || !['finished', 'length'].includes(String(fields.reason))) throw new Error('A benchmark record is invalid.');
+  if (!['CPU', 'CUDA', 'Vulkan'].includes(String(fields.backend)) || !['finished', 'length'].includes(String(fields.reason))) throw new Error('A benchmark record is invalid.');
   text(fields.modelName, 260);
   text(fields.runtime, 260);
   timestamp(fields.createdAt);

@@ -13,6 +13,7 @@ const formats: Record<number, string> = {
 export function readMetadata(buffer: Buffer): GgufMetadata {
   let position = 24;
   const values = new Map<string, string | number>();
+  const shapeKeys = /\.(?:context_length|block_count|embedding_length|attention\.head_count(?:_kv)?)$/;
   function take(length: number): number {
     if (!Number.isSafeInteger(length) || length < 0 || position + length > buffer.length) throw new RangeError('Outside metadata prefix');
     const start = position;
@@ -46,7 +47,7 @@ export function readMetadata(buffer: Buffer): GgufMetadata {
       if (key && type === 8 && key === 'general.architecture') {
         const value = string(true, 80);
         if (value && /^[a-z][a-z0-9_]*$/.test(value)) values.set(key, value);
-      } else if (key && type === 4 && (key === 'general.file_type' || key.endsWith('.context_length'))) {
+      } else if (key && type === 4 && (key === 'general.file_type' || shapeKeys.test(key))) {
         values.set(key, u32());
       } else {
         skip(type);
@@ -58,10 +59,14 @@ export function readMetadata(buffer: Buffer): GgufMetadata {
   }
   const architecture = values.get('general.architecture');
   const fileType = values.get('general.file_type');
-  const context = values.get(`${architecture}.context_length`);
+  const dimension = (key: string) => {
+    const value = values.get(`${architecture}.${key}`);
+    return typeof value === 'number' && value > 0 ? value : undefined;
+  };
   return {
     architecture: typeof architecture === 'string' ? architecture : undefined,
     quantization: typeof fileType === 'number' ? formats[fileType] : undefined,
-    contextLength: typeof context === 'number' && context > 0 ? context : undefined,
+    contextLength: dimension('context_length'), blockCount: dimension('block_count'), embeddingLength: dimension('embedding_length'),
+    heads: dimension('attention.head_count'), kvHeads: dimension('attention.head_count_kv'),
   };
 }

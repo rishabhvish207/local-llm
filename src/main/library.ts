@@ -16,7 +16,7 @@ const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 interface LibraryRecord { path: string; id: string; version: 1 }
 interface Relocation { source: LibraryRecord; target: LibraryRecord; modelIds: string[]; cleanup: boolean }
 
-const samePath = (a: string, b: string) => a.toLocaleLowerCase('en-US') === b.toLocaleLowerCase('en-US');
+const samePath = (a: string, b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 const inside = (parent: string, target: string) => {
   const child = relative(parent, target);
   return !isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`);
@@ -24,12 +24,12 @@ const inside = (parent: string, target: string) => {
 
 export async function diskSpace(path: string): Promise<DiskSpace> {
   const disk = await statfs(path);
-  if (disk.bsize <= 0 || disk.blocks <= 0) throw new Error('Windows could not read this volume’s capacity.');
+  if (disk.bsize <= 0 || disk.blocks <= 0) throw new Error('LocalLLM could not read this volume’s capacity.');
   return { path, freeBytes: disk.bavail * disk.bsize, totalBytes: disk.blocks * disk.bsize, usedBytes: (disk.blocks - disk.bfree) * disk.bsize };
 }
 
 export async function volumes(): Promise<DiskSpace[]> {
-  if (process.platform !== 'win32') return [];
+  if (process.platform !== 'win32') return [await diskSpace('/').catch(() => undefined)].filter((value): value is DiskSpace => !!value);
   const disks = await Promise.allSettled(Array.from({ length: 26 }, (_, i) => diskSpace(`${String.fromCharCode(65 + i)}:\\`)));
   return disks.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
 }

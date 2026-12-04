@@ -16,7 +16,7 @@ test('official llama.cpp CPU runtime streams a real GGUF, cancels, and restarts'
   await build({ entryPoints: ['src/main/runtime.ts'], bundle: true, platform: 'node', format: 'esm', outfile: module });
   const { RuntimeManager } = await import(pathToFileURL(module));
   const runtime = new RuntimeManager(resolve('resources/llama/win32-x64/llama-server.exe'), dir);
-  const settings = { context: 4096, maxTokens: 64, threads: 4, temperature: 0.5, topP: 0.95, topK: 40 };
+  const settings = { context: 4096, maxTokens: 64, threads: 4, temperature: 0.5, topP: 0.95, topK: 40, execution: { mode: 'cpu', backend: 'auto', layers: 8, reserveMiB: 768 } };
   try {
     const prompt = [{ role: 'user', content: 'What is the capital of France? Answer in one word.' }];
     let streamed = '';

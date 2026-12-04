@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { generationDefaults } from '../../../shared/desktop';
-import type { GenerationSettings } from '../../../shared/desktop';
+import { executionDefaults, generationDefaults } from '../../../shared/desktop';
+import type { ExecutionSettings, GenerationSettings } from '../../../shared/desktop';
 
 const fields = [
   { key: 'context', title: 'Context window', min: 512, max: 16384, step: 1 },
@@ -40,9 +40,25 @@ export function GenerationPanel({ cores, modelId, name }: { cores: number; model
 
   return <section className="panel settings-panel" aria-labelledby="generation-heading">
     <h2 id="generation-heading">{name ? `Configure ${name}` : 'Generation defaults'}</h2>
-    <p className="muted">Context and CPU thread changes reload the runtime on your next request. An active profile can override temperature.</p>
+    <p className="muted">Execution, context and thread changes take effect on your next request. Auto chooses a compatible device and leaves VRAM for inference buffers and other applications. An active profile can override temperature.</p>
     {settings && <form onSubmit={(event) => { event.preventDefault(); save(settings, 'Generation settings saved.'); }}>
-      <div className="settings-fields">{fields.map(({ key, title, min, max, step }) => <label key={key}>{title}
+      <div className="settings-fields">
+        <label>Execution mode<select value={(settings.execution ?? executionDefaults).mode} onChange={(event) => setSettings({ ...settings,
+          execution: { ...(settings.execution ?? executionDefaults), mode: event.target.value as ExecutionSettings['mode'] } })}>
+          <option value="auto">Auto</option><option value="hybrid">Hybrid CPU + GPU</option><option value="maximum">Maximum GPU</option>
+          <option value="cpu">CPU Only</option><option value="advanced">Advanced</option>
+        </select></label>
+        {settings.execution?.mode === 'advanced' && <>
+          <label>GPU backend<select value={settings.execution.backend} onChange={(event) => setSettings({ ...settings,
+            execution: { ...settings.execution!, backend: event.target.value as ExecutionSettings['backend'] } })}>
+            <option value="auto">Auto</option><option value="cuda">CUDA</option><option value="vulkan">Vulkan</option>
+          </select></label>
+          <label>GPU layers<input type="number" min={0} max={512} required value={settings.execution.layers}
+            onChange={(event) => setSettings({ ...settings, execution: { ...settings.execution!, layers: event.target.valueAsNumber } })} /></label>
+          <label>VRAM reserve (MiB)<input type="number" min={256} max={8192} required value={settings.execution.reserveMiB}
+            onChange={(event) => setSettings({ ...settings, execution: { ...settings.execution!, reserveMiB: event.target.valueAsNumber } })} /></label>
+        </>}
+        {fields.map(({ key, title, min, max, step }) => <label key={key}>{title}
         <input type="number" required value={Number.isFinite(settings[key]) ? settings[key] : ''} min={min}
           max={key === 'threads' ? Math.min(max, cores) : key === 'maxTokens' ? Math.min(max, settings.context - 128) : max} step={step}
           onChange={(event) => setSettings({ ...settings, [key]: event.target.valueAsNumber })} />

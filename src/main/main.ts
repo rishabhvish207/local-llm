@@ -5,7 +5,7 @@ import { lstat, mkdir, open, realpath, statfs, writeFile } from 'node:fs/promise
 import { arch, cpus, totalmem, version } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { channels, desktopUrl, themes } from '../shared/desktop';
+import { executionDefaults, channels, desktopUrl, themes } from '../shared/desktop';
 import type { BenchmarkRun, ChatBranch, ChatMessage, DesktopStatus, GenerationResult, GenerationUpdate, ImageAttachment, ProfileInput, SetupStatus, TextAttachment, Theme, VoiceSettings } from '../shared/desktop';
 import { application } from '../shared/branding';
 import { safeExternalUrl } from '../shared/external-url';
@@ -21,9 +21,10 @@ import { starterDownload } from './download';
 import type { ModelDownload } from './download';
 import { ModelLibrary, readModel, volumes } from './library';
 import { RuntimeManager } from './runtime';
+import { runtimeName } from './runtime-backends';
 
 app.setName(application.dataName);
-app.setAppUserModelId(application.windowsId);
+if (process.platform === 'win32') app.setAppUserModelId(application.windowsId);
 protocol.registerSchemesAsPrivileged([
   { scheme: 'localllm', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
@@ -155,7 +156,13 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     if (files.reduce((total, file) => total + file.bytes, 0) > attachmentLimits.totalBytes) throw new Error('Attachments may use up to 8 KiB combined.');
     return files;
   }
-  const modelDefaults = (id: string) => generationSettings(db.getSetting(`generation.model.${id}`) ?? db.getSetting('generation'));
+  const modelDefaults = (id: string) => {
+    const globalSettings = generationSettings(db.getSetting('generation'));
+    const override = db.getSetting(`generation.model.${id}`);
+    if (!override) return globalSettings;
+    const settings = generationSettings(override);
+    return { ...settings, execution: settings.execution ?? globalSettings.execution };
+  };
   const voiceSettings = (): VoiceSettings => JSON.parse(db.getSetting('voice') ?? '{"voice":null,"rate":0}') as VoiceSettings;
   register(channels.setup, 0, async (): Promise<SetupStatus> => {
     const [storage, disks, registrations, runtimeStatus] = await Promise.all([library.status(), volumes(), library.list(), engine.status()]);
@@ -165,7 +172,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     }));
     const setup = db.getSetting('completedSetup');
     if (storage?.space) storage.usage = await library.usage(models).catch(() => undefined);
-    return { defaultParent, library: storage, disks, models, runtime: runtimeStatus, completed: setup !== undefined, relocation: library.relocationStatus(),
+    return { defaultParent, library: storage, disks, models, runtime: runtimeStatus, completed: setup !== undefined, preferredModel: db.getSetting('preferredModel'), relocation: library.relocationStatus(),
       verifiedModel: models.some((model) => model.id === setup && model.available) ? setup : undefined };
   });
   register(channels.pickLibrary, 0, () => exclusive(async () => {
@@ -247,6 +254,10 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     db.clearSetting(`vision.projector.${model.id}`);
     return removed;
   }));
+  register(channels.rememberModel, 1, async (_event, [id]) => {
+    const model = await library.get(modelId(id));
+    db.setSetting('preferredModel', model.id);
+  });
   register(channels.finishSetup, 1, (_event, [id]) => maintainRuntime(async () => {
     const storage = await library.status();
     if (!storage?.space) throw new Error('Confirm a usable model library to finish setup.');
@@ -260,6 +271,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
       throw new Error(reply.completion.detail ?? 'The runtime did not finish the setup test. Try again or choose another model.');
     }
     db.setSetting('completedSetup', model.id);
+    if (!db.getSetting('preferredModel')) db.setSetting('preferredModel', model.id);
   }));
   register(channels.chats, 1, (_event, [query]) => {
     if (typeof query !== 'string' || query.length > 100) throw new Error('Invalid chat search.');
@@ -466,18 +478,24 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
   });
   register(channels.runtimeVersion, 0, () => engine.versionLabel());
   register(channels.benchmarkHistory, 0, () => db.listBenchmarks());
-  register(channels.benchmark, 1, (_event, [id]) => maintainRuntime(async (): Promise<BenchmarkRun> => {
+  register(channels.benchmark, 2, (_event, [id, mode]) => maintainRuntime(async (): Promise<BenchmarkRun> => {
     const model = await library.get(modelId(id));
     const settings = modelDefaults(model.id);
+    if (mode !== undefined && mode !== 'cpu' && mode !== 'hybrid' && mode !== 'maximum') throw new Error('Choose a benchmark execution mode.');
+    const execution: import('../shared/desktop').ExecutionSettings | undefined = mode ? { ...(settings.execution ?? executionDefaults), mode } : settings.execution;
     const runtimeVersion = await engine.versionLabel();
     if (closing) throw new Error('LocalLLM is closing.');
     const message: ChatMessage = { role: 'user', content: 'Write a concise technical explanation of how rain forms. Cover evaporation, condensation, cloud droplets, and precipitation with concrete examples.' };
-    const result = await engine.chat(model.path, model.bytes, [message], () => {}, { ...settings, maxTokens: Math.min(256, settings.maxTokens) }, model.metadata?.contextLength, true);
+    const result = await engine.chat(model.path, model.bytes, [message], () => {}, { ...settings, execution, maxTokens: Math.min(256, settings.maxTokens), temperature: 0 }, model.metadata?.contextLength, true);
     const { completion } = result;
     if (!completion.metrics || !['finished', 'length'].includes(completion.reason) || (!result.answer.trim() && !result.reasoning.trim())) {
       throw new Error(completion.detail ?? 'The benchmark did not complete.');
     }
-    const run: BenchmarkRun = { id: randomUUID(), modelName: model.name, quantization: model.metadata?.quantization, backend: 'CPU', runtime: runtimeVersion ?? 'Unavailable',
+    if ((mode === 'hybrid' || mode === 'maximum') && completion.execution?.backend === 'CPU') {
+      throw new Error(completion.execution.fallback ?? 'This benchmark requires a supported GPU runtime.');
+    }
+    const run: BenchmarkRun = { id: randomUUID(), modelName: model.name, quantization: model.metadata?.quantization,
+      execution: completion.execution, backend: completion.execution?.backend ?? 'CPU', runtime: runtimeVersion ?? 'Unavailable',
       createdAt: new Date().toISOString(), threads: settings.threads, reason: completion.reason, metrics: completion.metrics };
     db.saveBenchmark(run);
     return run;
@@ -528,7 +546,7 @@ function registerSetup(db: WorkspaceDatabase, library: ModelLibrary, engine: Run
     };
     try {
       const response = await engine.chat(model.path, model.bytes, messages, (update) => {
-        if (update.type === 'status' || update.type === 'metrics') { notify(update); return; }
+        if (update.type === 'status' || update.type === 'metrics' || update.type === 'execution') { notify(update); return; }
         pending[update.type] += update.text;
         accumulated[update.type] += update.text;
         const now = performance.now();
@@ -567,7 +585,7 @@ async function openWorkspace(): Promise<void> {
   const db = new WorkspaceDatabase(join(dataPath, 'workspace.sqlite'));
   database = db;
   const runtimeRoot = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources');
-  runtime = new RuntimeManager(join(runtimeRoot, 'llama', `${process.platform}-${process.arch}`, 'llama-server.exe'), dataPath);
+  runtime = new RuntimeManager(join(runtimeRoot, 'llama', `${process.platform}-${process.arch}`, runtimeName(process.platform)), dataPath);
   const protectedPaths = await Promise.all([dataPath, runtimeRoot].map((path) => realpath(path).catch(() => path)));
   if (app.isPackaged) protectedPaths.push(await realpath(join(process.resourcesPath, '..')));
   const library = new ModelLibrary(db, protectedPaths);
@@ -617,7 +635,7 @@ async function openWorkspace(): Promise<void> {
   });
 
   window = new BrowserWindow({
-    show: false, title: application.name, width: 1140, height: 760, minWidth: 700, minHeight: 540,
+    show: false, title: application.name, width: 1140, height: 760, minWidth: 660, minHeight: 430,
     backgroundColor: '#09090b', autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true,
