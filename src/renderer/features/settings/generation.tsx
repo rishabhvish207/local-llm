@@ -64,6 +64,14 @@ export function GenerationPanel({ cores, modelId, name }: { cores: number; model
           onChange={(event) => setSettings({ ...settings, [key]: event.target.valueAsNumber })} />
       </label>)}<label>Sampling seed<input type="number" value={settings.seed ?? ''} min={0} max={4294967294} step={1} placeholder="Random"
         onChange={(event) => setSettings({ ...settings, seed: event.target.value === '' ? undefined : event.target.valueAsNumber })} /></label></div>
+      <label className="actions"><input type="checkbox" checked={settings.continuousTokens !== undefined}
+        onChange={e => setSettings({ ...settings, continuousTokens: e.target.checked ? Math.max(8192, settings.maxTokens) : undefined })}/> Continuous generation</label>
+      {settings.continuousTokens !== undefined && <div className="settings-fields"><label>Total output budget
+        <input type="number" required min={16} max={131072} value={settings.continuousTokens || ''}
+          onChange={e => setSettings({ ...settings, continuousTokens: e.target.valueAsNumber })}/></label>
+        <p className="muted">Continue at each output limit. Long replies can omit earlier text from the next request. Saved text stays intact.</p></div>}
+      <label className="actions"><input type="checkbox" checked={!!settings.preserveHistory}
+        onChange={e => setSettings({ ...settings, preserveHistory: e.target.checked })}/> Stop before trimming supplied context</label>
       <div className="actions"><button type="submit" className="primary" disabled={saving}>Save generation settings</button>
         <button type="button" className="secondary" disabled={saving} onClick={() => save(modelId ? null : { ...generationDefaults, threads: Math.min(cores, generationDefaults.threads) },
           modelId ? 'Model now uses workspace defaults.' : 'Generation defaults restored.')}>{modelId ? 'Use workspace defaults' : 'Restore defaults'}</button></div>

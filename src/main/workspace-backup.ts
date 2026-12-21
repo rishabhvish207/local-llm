@@ -10,7 +10,7 @@ const limit = 24 * 1024 ** 2;
 type Row = Record<string, SQLOutputValue>;
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const digest = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
-const reasons = new Set(['finished', 'length', 'stopped', 'failed', 'timeout', 'interrupted']);
+const reasons = new Set(['finished', 'length', 'context', 'stopped', 'failed', 'timeout', 'interrupted']);
 
 interface Payload {
   createdAt: string;

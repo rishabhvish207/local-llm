@@ -141,6 +141,8 @@ export interface RuntimeExecution {
 export interface GenerationSettings {
   context: number;
   maxTokens: number;
+  continuousTokens?: number;
+  preserveHistory?: boolean;
   threads: number;
   temperature: number;
   topP: number;
@@ -161,11 +163,13 @@ export interface GenerationMetrics {
   promptTokensPerSecond?: number;
   generationTokensPerSecond?: number;
   omittedTurns?: number;
+  segments?: number;
+  trimmedAnswer?: boolean;
   context?: number;
 }
 
 export interface GenerationCompletion {
-  reason: 'finished' | 'length' | 'stopped' | 'failed' | 'timeout' | 'interrupted';
+  reason: 'finished' | 'length' | 'context' | 'stopped' | 'failed' | 'timeout' | 'interrupted';
   detail?: string;
   metrics?: GenerationMetrics;
   execution?: RuntimeExecution;
@@ -173,7 +177,7 @@ export interface GenerationCompletion {
 
 export type GenerationUpdate =
   | { type: 'answer' | 'reasoning'; text: string }
-  | { type: 'status'; stage: 'loading' | 'budgeting' | 'generating' }
+  | { type: 'status'; stage: 'loading' | 'budgeting' | 'generating' | 'continuing' }
   | { type: 'metrics'; metrics: GenerationMetrics }
   | { type: 'execution'; execution: RuntimeExecution };
 export type GenerationEvent = GenerationUpdate & { operationId: string };

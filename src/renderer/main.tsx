@@ -501,7 +501,7 @@ function App() {
             {dictation.error && <p className="notice composer-status" role="alert">{dictation.error}</p>}
           </form>{(stream?.execution || messages.at(-1)?.generation?.execution) && <RuntimePlacement execution={(stream?.execution ?? messages.at(-1)?.generation?.execution)!} />}{voice.phase !== 'idle' && <div className="composer-status actions"><span role="status">{voice.phase === 'playing' ? 'Reading aloud' : 'Preparing audio'}</span>
             <button className="secondary" type="button" onClick={voice.stop}>Stop voice</button></div>}{stream && <p className="composer-status" role="status">
-            {stream.stage === 'budgeting' ? 'Checking context' : stream.stage === 'generating' ? 'Generating' : 'Preparing model'}
+            {stream.stage === 'continuing' ? 'Continuing automatically' : stream.stage === 'budgeting' ? 'Checking context' : stream.stage === 'generating' ? 'Generating' : 'Preparing model'}
             {stream.metrics?.inputTokens !== undefined && ` · ${stream.metrics.inputTokens.toLocaleString()} / ${stream.metrics.context?.toLocaleString()} context tokens`}
           </p>}</div>
         </> : <section className="panel"><h2>Model needed</h2><p className="muted">Import a local GGUF to use chat.</p><div className="actions"><button className="primary" onClick={() => navigate('models')}>Open model library</button></div></section>}

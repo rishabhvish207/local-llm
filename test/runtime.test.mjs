@@ -41,6 +41,18 @@ test('official llama.cpp CPU runtime streams a real GGUF, cancels, and restarts'
       assert.equal(long.completion.reason, 'length');
       assert.equal(long.completion.metrics.outputTokens, 1100);
       assert.ok(long.answer.length > 300);
+      const fragments = [];
+      const continuous = await runtime.chat(model, bytes, prompt, update => fragments.push(update), { ...settings, maxTokens: 32, continuousTokens: 96 });
+      assert.equal(continuous.completion.reason, 'length', continuous.completion.detail);
+      assert.equal(continuous.completion.metrics.outputTokens, 96);
+      assert.equal(continuous.completion.metrics.segments, 3);
+      assert.equal(continuous.answer, fragments.filter(e => e.type === 'answer').map(e => e.text).join(''));
+      assert.ok(fragments.some(e => e.stage === 'continuing'));
+      const halted = await runtime.chat(model, bytes, prompt, update => {
+        if (update.stage === 'continuing') runtime.cancel();
+      }, { ...settings, maxTokens: 32, continuousTokens: 96 });
+      assert.equal(halted.completion.reason, 'stopped');
+      assert.ok(halted.answer.length);
       const stopped = await runtime.chat(model, bytes, prompt, (update) => { if (update.type === 'answer') runtime.cancel(); }, { ...settings, maxTokens: 512 });
       assert.equal(stopped.completion.reason, 'stopped');
       assert.ok(stopped.answer.length > 0);

@@ -14,6 +14,8 @@ export function validateGeneration(value: unknown, threadLimit = Math.min(64, Ma
   }
   const context = number('context', 512, 16384);
   return {
+    ...(fields.continuousTokens === undefined ? {} : { continuousTokens: number('continuousTokens', 16, 131072) }),
+    ...(fields.preserveHistory === true ? { preserveHistory: true } : {}),
     context, maxTokens: number('maxTokens', 16, Math.min(8192, context - 128)), threads: number('threads', 1, threadLimit),
     temperature: number('temperature', 0, 2, false), topP: number('topP', 0.01, 1, false), topK: number('topK', 0, 200),
     ...(fields.execution === undefined ? {} : { execution: validateExecution(fields.execution) }),

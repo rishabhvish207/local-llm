@@ -21,7 +21,7 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, onFragmen
   let pending = '';
   let finish: string | undefined;
   let received = 0;
-  const setMetric = (key: keyof GenerationMetrics, value: unknown) => {
+  const setMetric = (key: 'inputTokens' | 'outputTokens' | 'generationTokensPerSecond' | 'promptTokensPerSecond', value: unknown) => {
     if (typeof value === 'number' && Number.isFinite(value) && value >= 0) metrics[key] = value;
   };
   function consume(line: string): boolean {

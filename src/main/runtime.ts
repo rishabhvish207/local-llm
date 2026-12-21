@@ -227,7 +227,7 @@ export class RuntimeManager {
   }
 
   private async countTokens(server: RuntimeProcess, messages: ChatMessage[], signal: AbortSignal): Promise<number> {
-    const template = await this.request(server, '/apply-template', signal, { messages: messages.map(({ role, content }) => ({ role, content })) });
+    const template = await this.request(server, '/apply-template', signal, { ...(messages.at(-1)?.role === 'assistant' ? { continue_final_message: true, add_generation_prompt: false } : {}), messages: messages.map(({ role, content }) => ({ role, content })) });
     if (!template.ok) throw new Error(`The model could not format this conversation (HTTP ${template.status}).`);
     const { prompt } = await template.json() as { prompt?: string };
     if (typeof prompt !== 'string') throw new Error('The runtime did not return the formatted prompt.');
@@ -291,40 +291,67 @@ export class RuntimeManager {
       const turns = messages.slice(system.length);
       const maxTokens = Math.min(settings.maxTokens, context - 96);
       let omittedTurns = 0;
-      let candidate = [...system, ...turns];
-      let inputTokens = await this.countTokens(server, candidate, signal);
-      const visualReserve = () => candidate.reduce((total, message) => total + (message.images?.length ?? 0) * 768, 0);
-      while (inputTokens + visualReserve() + maxTokens + 8 > context && turns.length > 1) {
-        const removed = turns[1]?.role === 'assistant' ? 2 : 1;
-        turns.splice(0, removed);
-        omittedTurns++;
-        candidate = [...system, ...turns];
-        inputTokens = await this.countTokens(server, candidate, signal);
+      const totalBudget = benchmark ? maxTokens : settings.continuousTokens ?? maxTokens;
+      let generated = 0;
+      let prefix = '';
+      for (;;) {
+        signal.throwIfAborted();
+        let candidate = [...system, ...turns];
+        if (prefix) candidate.push({ role: 'assistant', content: prefix });
+        let inputTokens = await this.countTokens(server, candidate, signal);
+        const visualReserve = () => candidate.reduce((total, message) => total + (message.images?.length ?? 0) * 768, 0);
+        const requested = Math.min(maxTokens, totalBudget - generated);
+        while (inputTokens + visualReserve() + requested + 8 > context && turns.length > 1 && !settings.preserveHistory) {
+          const removed = turns[1]?.role === 'assistant' ? 2 : 1;
+          turns.splice(0, removed);
+          omittedTurns++;
+          candidate.splice(system.length, removed);
+          inputTokens = await this.countTokens(server, candidate, signal);
+        }
+        while (prefix.length > 128 && inputTokens + visualReserve() + 24 > context && !settings.preserveHistory) {
+          prefix = prefix.slice(Math.ceil(prefix.length / 3));
+          candidate[candidate.length - 1] = { role: 'assistant', content: prefix };
+          metrics.trimmedAnswer = true;
+          inputTokens = await this.countTokens(server, candidate, signal);
+        }
+        const budget = Math.min(requested, context - inputTokens - visualReserve() - 8);
+        Object.assign(metrics, { omittedTurns, inputTokens, context });
+        if (budget < Math.min(16, requested)) return result('context', 'Shorten the prompt or increase the context window.');
+        metrics.segments = (metrics.segments ?? 0) + 1;
+        onUpdate({ type: 'metrics', metrics: { ...metrics } });
+        onUpdate({ type: 'status', stage: generated ? 'continuing' : 'generating' });
+        const generationStarted = performance.now();
+        watchActivity();
+        const response = await this.request(server, '/v1/chat/completions', signal, {
+          ...(generated ? { continue_final_message: true, add_generation_prompt: false } : {}),
+          model: server.alias, messages: candidate.map(({ role, content, images }) => ({ role, content: images?.length
+            ? [{ type: 'text', text: content }, ...images.map(({ dataUrl }) => ({ type: 'image_url', image_url: { url: dataUrl } }))] : content })),
+          stream: true, stream_options: { include_usage: true },
+          max_tokens: budget, temperature: settings.temperature, top_p: settings.topP, top_k: settings.topK,
+          ...(settings.seed === undefined ? {} : { seed: settings.seed }),
+          ...(benchmark ? { cache_prompt: false, seed: 12345, timings_per_token: true, ignore_eos: true } : {}),
+        });
+        if (!response.ok || !response.body) throw new Error(`The model could not generate a response (HTTP ${response.status}).`);
+        const boundary = answer.length;
+        const finish = await readChatStream(response.body, (fragment) => {
+          metrics.firstTokenMs ??= Math.round(performance.now() - generationStarted);
+          if (fragment.type === 'answer') answer += fragment.text;
+          else reasoning += fragment.text;
+          onUpdate(fragment);
+        }, watchActivity);
+        generated += finish.metrics.outputTokens ?? 0;
+        Object.assign(metrics, finish.metrics);
+        if (generated) metrics.outputTokens = generated;
+        if (metrics.segments > 1) {
+          delete metrics.promptTokensPerSecond;
+          delete metrics.generationTokensPerSecond;
+        }
+        if (finish.reason !== 'length' || !settings.continuousTokens || benchmark || generated >= totalBudget) return result(finish.reason);
+        if (!finish.metrics.outputTokens || answer.length === boundary) return result('length', 'No new answer text to continue safely.');
+        const segment = answer.slice(boundary);
+        if (segment.length >= 64 && answer.slice(0, boundary).endsWith(segment)) return result('length', 'Stopped a repeating continuation.');
+        prefix = answer;
       }
-      const budget = Math.min(maxTokens, context - inputTokens - visualReserve() - 8);
-      if (budget < 16) throw new Error('The prompt and profile exceed the context window. Shorten the message or increase the context size.');
-      Object.assign(metrics, { omittedTurns, inputTokens, context });
-      onUpdate({ type: 'metrics', metrics: { ...metrics } });
-      onUpdate({ type: 'status', stage: 'generating' });
-      const generationStarted = performance.now();
-      watchActivity();
-      const response = await this.request(server, '/v1/chat/completions', signal, {
-        model: server.alias, messages: candidate.map(({ role, content, images }) => ({ role, content: images?.length
-          ? [{ type: 'text', text: content }, ...images.map(({ dataUrl }) => ({ type: 'image_url', image_url: { url: dataUrl } }))] : content })),
-        stream: true, stream_options: { include_usage: true },
-        max_tokens: budget, temperature: settings.temperature, top_p: settings.topP, top_k: settings.topK,
-        ...(settings.seed === undefined ? {} : { seed: settings.seed }),
-        ...(benchmark ? { cache_prompt: false, seed: 12345, timings_per_token: true, ignore_eos: true } : {}),
-      });
-      if (!response.ok || !response.body) throw new Error(`The model could not generate a response (HTTP ${response.status}).`);
-      const finish = await readChatStream(response.body, (fragment) => {
-        metrics.firstTokenMs ??= Math.round(performance.now() - generationStarted);
-        if (fragment.type === 'answer') answer += fragment.text;
-        else reasoning += fragment.text;
-        onUpdate(fragment);
-      }, watchActivity);
-      Object.assign(metrics, finish.metrics);
-      return result(finish.reason);
     } catch (error) {
       if (controller.signal.aborted) return result('stopped');
       if (inactivity.signal.aborted || (error instanceof Error && error.name === 'TimeoutError')) return result('timeout', 'The runtime stopped responding.');
