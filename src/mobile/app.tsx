@@ -54,7 +54,7 @@ function App() {
   const profile = workspace.profiles.find(p => p.id === profileId);
   const current = workspace.chats.find(c => c.id === chatId);
   const choice = selectModel(models, { chat: current?.model, profile: profile?.model, manual: workspace.preferred });
-  const free = device.available();
+  const free = tab === 'Models' ? device.available() : 0;
   function save(changes: Partial<Workspace>) {
     setWorkspace(previous => {
       const next = { ...previous, ...changes };
