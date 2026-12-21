@@ -29,3 +29,12 @@ test-results/
 playwright-report/
 
 docs/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/
+android/local.properties
+*.jks
+*.keystore
+*.apk

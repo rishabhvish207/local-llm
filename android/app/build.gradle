@@ -1,0 +1,32 @@
+plugins {
+    id 'com.android.application' version '9.2.0'
+}
+
+android {
+    namespace 'io.github.rishabhvish207.localllm'
+    compileSdk { version = release(37) { minorApiLevel = 0 } }
+    defaultConfig {
+        applicationId 'io.github.rishabhvish207.localllm'
+        minSdk 29
+        targetSdk 37
+        versionCode 1
+        versionName '0.4.0'
+    }
+    signingConfigs {
+        if (System.getenv('ANDROID_SIGNING_STORE')) {
+            production {
+                storeFile file(System.getenv('ANDROID_SIGNING_STORE'))
+                storePassword System.getenv('ANDROID_STORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.dev' }
+        release {
+            if (System.getenv('ANDROID_SIGNING_STORE')) signingConfig signingConfigs.production
+        }
+    }
+    packaging { jniLibs { keepDebugSymbols += ['**/libinference.so'] } }
+}

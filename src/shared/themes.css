@@ -1,0 +1,30 @@
+:root {
+  color-scheme: dark;
+  --background:#101115; --surface:#1a1c22; --foreground:#f6f6fa; --muted:#acafba;
+  --border:#34363f; --accent:#f5f5f8; --accent-bg:#282b34; --link:#abcaff; --alert:#ffc3a2;
+  --syntax-keyword:#ffacdf; --syntax-string:#a4e0b1; --syntax-number:#ffcb91;
+  --shadow:0 12px 36px #0003; --stage:var(--background); --panel:var(--surface); --frost:none;
+}
+:root:is([data-theme=light],[data-theme=frost]) {
+  color-scheme:light;
+  --background:#f6f7fa; --surface:#fff; --foreground:#191b23; --muted:#545965;
+  --border:#d6d9e2; --accent:#191b23; --accent-bg:#e6e9f1; --alert:#893c11; --link:#144aa1;
+  --syntax-keyword:#97326c; --syntax-string:#206c2e; --syntax-number:#874000; --shadow:0 12px 36px #37497719;
+}
+:root[data-theme=black] { --background:#000; --surface:#0b0b0c; --accent-bg:#19191c; --border:#29292c; }
+:root[data-theme=graphite] { --background:#222220; --surface:#2c2c29; --muted:#bdbdb4; --accent-bg:#3b3b35; --border:#484841; --shadow:none; }
+:root[data-theme=neon] { --background:#0e0d18; --surface:#1a172a; --accent:#64f6ec; --link:#efacf3; --accent-bg:#302442; --border:#423259; }
+:root[data-theme=night] { --background:#101827; --surface:#202d43; --border:#41516b; --accent-bg:#33425b; --muted:#bfcbde; --glow:#334767; }
+:root[data-theme=frost] { --background:#e4ebf6; --border:#bdcadd; --glow:#c7dbfc; }
+:root:is([data-theme=night],[data-theme=frost])[data-reduce=false] {
+  --stage:radial-gradient(ellipse at 10% 0%,var(--glow),transparent 67%),var(--background);
+  --panel:color-mix(in srgb,var(--surface) var(--opacity),transparent);
+  --frost:blur(var(--blur));
+}
+:root[data-accent="1"] { --accent:light-dark(#174a97,#9bc7ff); }
+:root[data-accent="2"] { --accent:light-dark(#602baf,#d4bbff); }
+:root[data-accent="3"] { --accent:light-dark(#076053,#8debc7); }
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-theme][data-reduce] { --panel:var(--surface); --frost:none; --stage:var(--background); }
+}
+option { color:var(--foreground); background:var(--surface); }

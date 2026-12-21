@@ -1,0 +1,53 @@
+name: Android local inference
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', 'src/mobile/**', 'src/shared/**', 'scripts/build-android.mjs', 'test/android.test.mjs', '.github/workflows/android.yml']
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.4.1'
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Build both native ABIs and the development APK
+        run: |
+          sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export CMAKE_BIN="$ANDROID_HOME/cmake/3.22.1/bin"
+          node scripts/build-android.mjs
+          gradle -p android :app:assembleDebug
+      - run: bash scripts/fetch-test-model-linux.sh
+      - name: Enable emulator acceleration
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          ram-size: 3072M
+          script: ANDROID_SERIAL=emulator-5554 node --test test/android.test.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-development
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+          if-no-files-found: error
